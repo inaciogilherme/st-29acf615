@@ -1,0 +1,523 @@
+<title>Background look test</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  :root { color-scheme: dark; --bg: #17121a; --fg: #e9dcc6; --muted: #b9a990; --btn: #2a2230; --line: #5a4a5e; --on: #6b4a2e; --onl: #c98b4e; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 "Segoe UI", Arial, sans-serif;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .wrap { max-width: 1240px; margin: 0 auto; padding-block: 16px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--muted); max-width: 70ch; }
+  canvas { width: 100%; height: auto; aspect-ratio: 400 / 224; max-width: 100%; display: block; image-rendering: pixelated; image-rendering: crisp-edges; margin: 10px 0; border-radius: 6px; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button { background: var(--btn); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button.on { background: var(--on); border-color: var(--onl); }
+  button:focus-visible { outline: 2px solid var(--onl); outline-offset: 2px; }
+  .walk { display: flex; gap: 8px; margin-top: 4px; } .walk button { flex: 1; padding: 12px; touch-action: none; user-select: none; }
+  kbd { background: var(--btn); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+</style>
+<div class="wrap">
+  <h1>Background look test: parallax and kit demo</h1>
+  <p>A test of how the game's backgrounds could look: separate painted pieces converted to 16-bit and layered so they
+     scroll at different speeds. Walk with <kbd>A</kbd>/<kbd>D</kbd>, the arrow keys or the buttons under the picture.
+     The cyan block stands in for the player. Native screen 400×224, shown enlarged.</p>
+  <div class="bar">
+    <button id="auto">Auto walk</button>
+    <button id="fx" class="on">Effects on</button>
+    <button id="art" class="on">16-bit</button>
+    <button id="para" class="on">Parallax on</button>
+    <button id="zoom">Zoom ×3</button>
+  </div>
+  <canvas id="c"></canvas>
+  <div class="walk"><button id="wl" aria-label="Walk left">◀ Walk</button><button id="wr" aria-label="Walk right">Walk ▶</button></div>
+  <p id="info"></p>
+</div>
+<script>
+// ---------------------------------------------------------------- setup
+const W = 400, H = 224, FLOOR = 184;
+const S = 3;   // the scene is drawn at 3x inside, so slow layers can move a third of a pixel at a time (smooth, no judder)
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+cv.width = W * S; cv.height = H * S;
+const off = document.createElement('canvas'); off.width = W * S; off.height = H * S;   // scratch canvas for tinting one layer
+const o = off.getContext('2d');
+for (const c of [g, o]) { c.imageSmoothingEnabled = false; c.setTransform(S, 0, 0, S, 0, 0); }
+const snap = v => Math.round(v * S) / S;
+const CALM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const mod = (a, n) => ((a % n) + n) % n;
+
+// layer speeds: 0 = still, 1 = moves with Kael
+const SPEED = { sky: 0, clouds: 0.04, ridge: 0.1, landmark: 0.15, outskirts: 0.22, town: 0.32, back: 0.55,
+  shaft: 0.7, building: 0.8, cable: 0.8, prop: 0.8, ground: 1, near: 1.35 };
+
+// how far each layer is pulled toward the haze colour (depth by colour, as in Dead Cells / Ori)
+const TINT = { ridge: 0.35, landmark: 0.35, outskirts: 0.3, town: 0.25, back: 0.15, building: 0.04 };
+const HAZE = '#f2d3a0';
+
+// where each kit piece stands along its layer (x in native pixels), and how long the layer is before it repeats.
+// third value true = flipped; 'top' = hangs from the top of the screen
+const LAYOUT = {
+  landmark: { period: 1500, items: [['pitmouth', 180]] },
+  back: { period: 0, items: [] },       // built from BACK_ROW
+  building: { period: 0, items: [] },   // built from BUILDING_ROW
+  prop: { period: 0, items: [] },       // built from the props given with the gaps in BUILDING_ROW
+  near: { period: 1900, items: [
+    ['near1', 60], ['frame3', 300, false, 'top'], ['near3', 420], ['frame1', 640],
+    ['frame2', 1000, false, 'top'], ['frame4', 1240], ['near4', 1500] ] },   // no dark flag post; one hanging lantern per loop
+};
+// The street: each building once (no repeats in a loop). Neighbours that would share a wall touch;
+// the rest keep a gap. A gap can hold one prop, standing in the open space between buildings, never over a
+// window or door: {gap: width, prop: name}. Freestanding by nature: the ruin, the towers and the old chapel.
+const BUILDING_ROW = [
+  'house', 'shed', { gap: 34, prop: 'prop1', at: 0.25 },   // a street lamp at the corner of the shed
+  'boarding', 'maskshop', { gap: 52, prop: 'prop3', at: 0.05 },   // the well against the shop corner, at the edge of the square
+  'ruin', { gap: 30, prop: 'street4' },                    // rubble fallen from the ruin
+  'tower1', { gap: 24 },
+  'chapel', { gap: 36, prop: 'prop4' },                    // crates stacked in the lane
+  'workshop', { gap: 44, prop: 'street1' },                // the workshop's hand cart
+  'tower2', { gap: 46, prop: 'prop2' },                    // the notice board, standing in the open
+];
+// the far row: smaller and hazier copies in a different order, so it never mirrors the street in front
+const BACK_ROW = ['back_chapel', 'back_house', 'back_shed', { gap: 20 }, 'back_workshop', 'back_boarding', { gap: 30 },
+  'back_ruin', 'back_maskshop', 'back_house!', { gap: 26 }];
+const OVERLAP = 4;
+
+function buildRow(layer, row, propLayer) {
+  const set = sets['16bit'], items = [], props = [];
+  let x = 0, gapBefore = true;
+  for (const s of row) {
+    if (typeof s === 'object') {
+      if (items.length) items[items.length - 1][5] = true;
+      if (s.prop) { const w = set[s.prop].width; props.push([s.prop, Math.round(x + OVERLAP + (s.gap - w) * (s.at ?? 0.5)), false]); }
+      x += s.gap + OVERLAP; gapBefore = true; continue;
+    }
+    const flip = s.endsWith('!'), n = s.replace('!', '');
+    items.push([n, x, flip, undefined, gapBefore, false]);   // [name, x, flip, anchor, openLeft, openRight]
+    x += set[n].width - OVERLAP; gapBefore = false;
+  }
+  items[items.length - 1][5] = true;
+  LAYOUT[layer].items = items; LAYOUT[layer].period = x + OVERLAP;
+  if (propLayer) { LAYOUT[propLayer].items = props; LAYOUT[propLayer].period = x + OVERLAP; }
+}
+
+const BASE = { landmark: 142, back: FLOOR + 3, building: FLOOR + 1, prop: FLOOR + 2, near: H + 6 };
+// light shafts through the gaps (x on the shaft layer); the low sun is on the left, so they slant down to the right
+const SHAFTS = { period: 1600, items: [[80, 26], [420, 18], [700, 34], [1130, 22], [1400, 28]] };
+
+const names = ['sky', 'clouds', 'ridge', 'pitmouth', 'outskirts', 'town', 'streetmix',
+  'house', 'shed', 'maskshop', 'chapel', 'boarding', 'workshop', 'ruin', 'tower1', 'tower2',
+  'back_house', 'back_shed', 'back_maskshop', 'back_chapel', 'back_boarding', 'back_workshop', 'back_ruin',
+  'prop1', 'prop2', 'prop3', 'prop4', 'street1', 'street2', 'street3', 'street4', 'street5',
+  'near1', 'near2', 'near3', 'near4', 'frame1', 'frame2', 'frame3', 'frame4'];
+const sets = { '16bit': {}, raw: {} };
+let loaded = 0;
+for (const s of Object.keys(sets)) for (const n of names) {
+  const im = new Image(); im.onload = () => { loaded++; if (loaded === names.length * 2) ready(); };
+  im.src = s + '/' + n + '.png'; sets[s][n] = im;
+}
+
+// ---------------------------------------------------------------- built once the images are in
+let CABLES = [], GLINTS = {}, HAZE_BANDS = [];
+function ready() {
+  buildRow('building', BUILDING_ROW, 'prop');
+  buildRow('back', BACK_ROW);
+  GLINTS = findGlints();
+  HAZE_BANDS = [makeHazeBand(110, 0.45), makeHazeBand(60, 0.22)];
+}
+
+function makeCables() {
+  const its = LAYOUT.building.items, set = sets['16bit'], out = [];
+  for (let i = 0; i < its.length; i++) {
+    const [n1, x1] = its[i], [n2, x2r] = its[(i + 1) % its.length];
+    const a = set[n1], b = set[n2];
+    const x2 = i + 1 < its.length ? x2r : x2r + LAYOUT.building.period;
+    const from = x1 + a.width - 6, to = x2 + 6;
+    const y1 = BASE.building - a.height + 10, y2 = BASE.building - b.height + 10;
+    if (to - from < 20 || to - from > 220 || Math.min(y1, y2) < 24) continue;
+    out.push([from, y1, to, y2]);
+  }
+  return out;
+}
+
+// the pale-blue pixels of the frozen-time shells, so they can glint now and then
+function findGlints() {
+  const out = {}, c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  for (const n of names) {
+    const im = sets['16bit'][n];
+    c.canvas.width = im.width; c.canvas.height = im.height; c.drawImage(im, 0, 0);
+    const d = c.getImageData(0, 0, im.width, im.height).data, pts = [];
+    for (let i = 0; i < d.length; i += 4)
+      if (d[i + 3] && d[i + 2] > d[i + 1] + 15 && d[i + 2] > 150) pts.push([(i / 4) % im.width, Math.floor(i / 4 / im.width)]);
+    if (pts.length) out[n] = pts.filter((_, k) => k % Math.max(1, Math.floor(pts.length / 24)) === 0);
+  }
+  return out;
+}
+
+// a warm haze band: a soft fade, densest at the ground (Ori's light fog behind the main layer)
+function makeHazeBand(h, maxDensity) {
+  const c = document.createElement('canvas'); c.width = 4; c.height = h;
+  const x = c.getContext('2d'), gr = x.createLinearGradient(0, 0, 0, h);
+  gr.addColorStop(0, 'rgba(242,211,160,0)'); gr.addColorStop(1, `rgba(242,211,160,${maxDensity})`);
+  x.fillStyle = gr; x.fillRect(0, 0, 4, h);
+  return c;
+}
+
+// ---------------------------------------------------------------- state
+let art = '16bit', parallax = true, fx = true, auto = false, zoom = 3;
+let kx = 0, vel = 0, camX = 0, look = 0, facing = 1, keys = {}, t = 0;
+const MAXV = 1.6, ACC = 0.12, FRICTION = 0.18;   // a short run-up and a small skid
+const LOOK_AHEAD = 12, CAM_EASE = 0.1, LOOK_EASE = 0.025;   // gentle: a small lead while walking that stays put when he stops
+
+function sp(layer) { return parallax ? SPEED[layer] : 1; }
+
+// ---------------------------------------------------------------- drawing
+function tileStrip(c, im, layer, y) {
+  const s = camX * sp(layer), w = im.width;
+  for (let x = -mod(s, w); x < W; x += w) c.drawImage(im, snap(x), y);
+}
+
+// the street: each line scrolls a little faster the lower it is, so the ground reads as a surface going back
+function streetStrip(c, im, y) {
+  const h = im.height, w = im.width;
+  for (let r = 0; r < h; r++) {
+    const k = fx ? 1 + 0.3 * Math.pow(r / (h - 1), 1.3) : 1;
+    const s = camX * sp('ground') * k;
+    for (let x = -mod(s, w); x < W; x += w) c.drawImage(im, 0, r, w, 1, snap(x), y + r, w, 1);
+  }
+}
+
+function drawLayer(c, layer) {
+  const L = LAYOUT[layer], set = sets[art], shift = camX * sp(layer);
+  for (const [n, x, flip, anchor, openLeft, openRight] of L.items) {
+    const im = set[n];
+    const sx = mod(x - shift + W / 2, L.period) - W / 2;
+    for (const px of [sx, sx - L.period, sx + L.period]) {
+      if (px > W || px + im.width < 0) continue;
+      const sway = anchor === 'top' && fx && !CALM ? Math.sin(t / 55 + x) * 1.5 : 0;   // hanging lanterns and awnings sway a little
+      const y = anchor === 'top' ? -2 : BASE[layer] - im.height, X = snap(px + sway);
+      if (layer === 'building' || layer === 'prop') shadow(c, X, BASE[layer], im.width);
+      if (flip) { c.save(); c.translate(X + im.width, 0); c.scale(-1, 1); c.drawImage(im, 0, y); c.restore(); }
+      else c.drawImage(im, X, y);
+      if (fx && GLINTS[n]) glint(c, n, X, y, im.width, flip, x);
+      if (fx && layer === 'building') { foundation(c, set[n], X, y, x); openEnds(c, set[n], X, y, flip, openLeft, openRight, x); }
+    }
+  }
+}
+
+function glint(c, n, X, y, w, flip, seed) {
+  GLINTS[n].forEach(([gx, gy], i) => {
+    const phase = mod(t + i * 37 + seed * 7, 90);
+    if (phase > 10) return;
+    c.fillStyle = phase < 5 ? '#ffffff' : '#f4eefc';
+    if (phase < 3) { c.fillRect(X + (flip ? w - 1 - gx : gx) - 1, y + gy, 3, 1); c.fillRect(X + (flip ? w - 1 - gx : gx), y + gy - 1, 1, 3); }
+    c.fillRect(X + (flip ? w - 1 - gx : gx), y + gy, 1, 1);
+  });
+}
+
+// The base of every building: the bottom rows darken into a foundation band (dithered at its top edge),
+// then low, uneven dust spills over the join onto the street, so walls sit IN the ground, not on a line.
+function foundation(c, im, X, y, seed) {
+  const s = solidCols(im), h = im.height;
+  c.fillStyle = '#2e2229';
+  const HID = (y + h) - (FLOOR - 5);   // rows of the wall hidden behind the street strip
+  for (let k = 0; k < 6; k++) {
+    const yy = h - 1 - HID - k;
+    if (yy < 0) continue;
+    if (s.left[yy] < 0) continue;
+    c.globalAlpha = 0.34 - k * 0.05;
+    for (let xx = s.left[yy]; xx <= s.right[yy]; xx++) if (k < 4 || (xx + yy) % 2) c.fillRect(X + xx, y + yy, 1, 1);
+  }
+  c.globalAlpha = 1;
+}
+
+// Open ends only. The low sun is on the left, so an open RIGHT end turns away from it: a soft dithered
+// shade on its last few pixels. An open LEFT end faces the sun: a thin warm rim. Both get a little dust
+// banked against the foot of the corner. Pixels are only drawn where the building itself is solid.
+const solidCache = new Map();
+function solidCols(im) {
+  if (solidCache.has(im)) return solidCache.get(im);
+  const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  c.canvas.width = im.width; c.canvas.height = im.height; c.drawImage(im, 0, 0);
+  const d = c.getImageData(0, 0, im.width, im.height).data, left = [], right = [];
+  for (let y = 0; y < im.height; y++) {
+    let l = -1, r = -1;
+    for (let x = 0; x < im.width; x++) if (d[(y * im.width + x) * 4 + 3]) { if (l < 0) l = x; r = x; }
+    left.push(l); right.push(r);
+  }
+  const out = { left, right }; solidCache.set(im, out); return out;
+}
+
+function openEnds(c, im, X, y, flip, openLeft, openRight, seed) {
+  const s = solidCols(im), h = im.height;
+  const edgeL = yy => flip ? im.width - 1 - s.right[yy] : s.left[yy];
+  const edgeR = yy => flip ? im.width - 1 - s.left[yy] : s.right[yy];
+  for (let yy = 0; yy < h; yy++) {
+    if (s.left[yy] < 0) continue;
+    if (openRight) {
+      const r = X + edgeR(yy);
+      c.fillStyle = '#2e2229';
+      for (let k = 0; k < 5; k++) {
+        if (k < 3 && (yy + k) % 2) continue;             // dithered at the inner edge of the shade
+        c.globalAlpha = 0.12 + k * 0.06;
+        c.fillRect(r - 4 + k, y + yy, 1, 1);
+      }
+    }
+    if (openLeft && yy % 3) {
+      c.globalAlpha = 0.35; c.fillStyle = '#ffe2a8';
+      c.fillRect(X + edgeL(yy), y + yy, 1, 1);
+    }
+  }
+  c.globalAlpha = 1;
+  const base = y + h;
+  for (const [side, on] of [['l', openLeft], ['r', openRight]]) {
+    if (!on) continue;
+    for (let i = 0; i < 12; i++) {
+      const hgt = Math.max(0, Math.round((12 - i) / 4 + Math.sin(i + seed) * 0.6));
+      const px = side === 'l' ? X - 3 + i : X + im.width + 2 - i;
+      for (let k = 0; k < hgt; k++) { c.fillStyle = k === hgt - 1 ? '#d9a27a' : '#b98a5c'; c.fillRect(px, base - 1 - k, 1, 1); }
+    }
+  }
+}
+
+function shadow(c, x, y, w) {
+  c.fillStyle = '#2e2229';
+  for (let yy = 0; yy < 3; yy++) for (let xx = (yy % 2); xx < w + 6; xx += yy === 0 ? 1 : 2)
+    c.fillRect(x - 3 + xx, y - 1 + yy, 1, 1);
+}
+
+function drawCables(c) {
+  const P = LAYOUT.building.period, shift = camX * sp('cable');
+  c.fillStyle = '#3a2a24';
+  for (const [x1, y1, x2, y2] of CABLES) for (const base of [0, -P, P]) {
+    const ox = snap(mod(x1 - shift + W / 2, P) - W / 2 + base), len = x2 - x1;
+    if (ox > W || ox + len < 0) continue;
+    let py = null;
+    for (let i = 0; i <= len; i++) {
+      const f = i / len, yv = Math.round(y1 + (y2 - y1) * f + Math.sin(f * Math.PI) * 10);
+      const top = py === null ? yv : Math.min(yv, py + (yv > py ? 1 : 0)), bot = py === null ? yv : Math.max(yv, py - (yv < py ? 1 : 0));
+      c.fillRect(ox + i, top, 1, bot - top + 1);
+      py = yv;
+    }
+  }
+}
+
+// draw one layer on the scratch canvas, pull it toward a colour, then lay it on the scene
+function tinted(color, amount, draw) {
+  if (!fx || !amount) { draw(g); return; }
+  o.clearRect(0, 0, W, H);
+  draw(o);
+  o.globalCompositeOperation = 'source-atop'; o.globalAlpha = amount; o.fillStyle = color; o.fillRect(0, 0, W, H);
+  o.globalCompositeOperation = 'source-over'; o.globalAlpha = 1;
+  g.drawImage(off, 0, 0, W, H);
+}
+
+function hazeBand(band, layer) {
+  if (!fx) return;
+  g.drawImage(band, 0, FLOOR - band.height, W, band.height);
+}
+
+function lightShafts() {
+  if (!fx) return;
+  const shift = camX * sp('shaft');
+  g.save(); g.globalCompositeOperation = 'lighter';
+  for (const [x, w] of SHAFTS.items) {
+    const px = mod(x - shift + 150, SHAFTS.period) - 150;
+    if (px > W + 20 || px + w + 120 < -20) continue;
+    const pulse = 0.75 + 0.25 * Math.sin(t / 70 + x * 0.01), drift = Math.sin(t / 140 + x) * 4;
+    for (const [grow0, a] of [[0, 0.08], [6, 0.06], [14, 0.03]]) {
+      const grow = grow0 + drift * (grow0 ? 0.5 : 0);
+      g.globalAlpha = a * pulse; g.fillStyle = '#ffd9a0';
+      g.beginPath(); g.moveTo(px - grow, -2); g.lineTo(px + w + grow, -2);
+      g.lineTo(px + w + grow + 110, FLOOR); g.lineTo(px - grow + 110, FLOOR); g.closePath(); g.fill();
+    }
+  }
+  g.restore();
+}
+
+// low, uneven dust along the foot of every building, drawn after the street so it spills over the join
+function baseDust() {
+  const L = LAYOUT.building, shift = camX * sp('building'), set = sets[art];
+  for (const [n, x] of L.items) {
+    const w = set[n].width, sx = mod(x - shift + W / 2, L.period) - W / 2;
+    for (const px of [sx, sx - L.period, sx + L.period]) {
+      if (px > W || px + w < 0) continue;
+      for (let i = -2; i < w + 2; i++) {
+        const v = Math.sin((i + x) * 0.37) + Math.sin((i * 2.3 + x) * 0.21);
+        const hgt = v > 0.9 ? 4 : v > 0.2 ? 3 : v > -0.5 ? 2 : v > -1.1 ? 1 : 0;
+        for (let k = 0; k < hgt; k++) {
+          g.fillStyle = k === hgt - 1 ? '#c98b4e' : '#a8774f';
+          g.fillRect(snap(px) + i, FLOOR - 5 - k + 1, 1, 1);
+        }
+      }
+    }
+  }
+}
+
+// The road surface: each line scrolls at its own speed (as the street strip does), so everything drawn here
+// shears gently with depth. Two worn cart ruts, broad lighter and darker patches of packed earth, and a
+// scatter of small stones that get bigger toward the bottom of the screen (closer to the camera).
+function hash(n) { return mod(Math.sin(n * 12.9898) * 43758.5453, 1); }
+function roadDetail() {
+  const top = FLOOR - 1, h = H - top;
+  for (let r = 0; r < h; r++) {
+    const y = top + r, depth = r / (h - 1);                       // 0 at the far edge, 1 at the bottom
+    const s = camX * sp('ground') * (1 + 0.3 * Math.pow(depth, 1.3));
+    const x0 = Math.floor((s - 8) / 4) * 4;
+    for (let wx = x0; wx < s + W + 8; wx += 4) {
+      const px = snap(wx - s);
+      // broad patches: a slow wave across the road, dithered at its edges
+      const patch = Math.sin(wx * 0.011 + r * 0.05) + Math.sin(wx * 0.023 - r * 0.08) * 0.6;
+      if (patch > 0.95) { g.fillStyle = 'rgba(46,34,41,0.16)'; g.fillRect(px, y, 4, 1); }
+      else if (patch > 0.75 && (wx / 4 + r) % 2) { g.fillStyle = 'rgba(46,34,41,0.12)'; g.fillRect(px, y, 4, 1); }
+      else if (patch < -1.15) { g.fillStyle = 'rgba(242,211,160,0.12)'; g.fillRect(px, y, 4, 1); }
+    }
+    // two cart ruts: dark worn lines with a lit lower lip, broken here and there
+    for (const [ry, len] of [[9, 0], [21, 1]]) {
+      if (r !== ry && r !== ry + 1) continue;
+      for (let wx = Math.floor((s - 8) / 6) * 6; wx < s + W + 8; wx += 6) {
+        if (hash(wx * 0.37 + len) < 0.4) continue;                // ruts come and go, never one ruled line
+        g.fillStyle = r === ry ? 'rgba(46,34,41,0.35)' : 'rgba(242,211,160,0.18)';
+        g.fillRect(snap(wx - s), y, 6, 1);
+      }
+    }
+  }
+  // small stones: anchored in the world on their own line, bigger lower down
+  for (let i = 0; i < 3; i++) {
+    const r = [6, 17, 30][i], y = top + r, size = 1 + i;
+    const s = camX * sp('ground') * (1 + 0.3 * Math.pow(r / (h - 1), 1.3));
+    for (let wx = Math.floor((s - 10) / 23) * 23; wx < s + W + 10; wx += 23) {
+      if (hash(wx + i * 101) > 0.35) continue;
+      const px = snap(wx - s + hash(wx * 3.1) * 14);
+      g.fillStyle = '#5a3e36'; g.fillRect(px, y, size + 1, size);
+      g.fillStyle = '#c98b4e'; g.fillRect(px, y, size, 1);
+    }
+  }
+}
+
+// kerb stones of uneven length along the street edge, moving with the street
+function kerb(y) {
+  const s = camX * sp('ground');
+  let wx = Math.floor((s - 20) / 1) , i = 0;
+  // stones are laid out along the world, so they stay put as the camera moves
+  const start = Math.floor((s - 20) / 9) * 9;
+  for (let x0 = start; x0 < s + W + 20; ) {
+    const len = 5 + Math.floor(mod(Math.sin(x0 * 12.9898) * 43758.5, 1) * 5);
+    const px = snap(x0 - s);
+    g.fillStyle = '#7a5038'; g.fillRect(px, y, len, 3);          // the stone
+    g.fillStyle = '#9c6b48'; g.fillRect(px, y, len, 1);          // its top, catching a little light
+    g.fillStyle = '#3a2a24'; g.fillRect(px + len, y, 1, 3);      // the joint between stones
+    g.fillStyle = '#2e2229'; g.fillRect(px, y + 3, len + 1, 1);  // shadow where the kerb meets the road
+    x0 += len + 1;
+  }
+}
+
+// dust at three depths: it hangs in the air and bobs slowly up and down
+const DUST = [0.5, 1.0, 1.25].map((speed, d) => ({ speed, size: d === 2 ? 2 : 1,
+  pts: Array.from({ length: [60, 40, 12][d] }, (_, i) => [((i * 97 + d * 53) % 700) * 2.1, 14 + ((i * 53 + d * 31) % 160)]) }));
+function drawDust(d) {
+  d.pts.forEach(([x, y], i) => {
+    const px = mod(x - camX * (parallax ? d.speed : 1), 1470) - 30;
+    if (px < -3 || px > W) return;
+    const bob = fx && !CALM ? Math.sin(t / (60 + (i % 7) * 9) + i) * (1.5 + d.size) : 0;
+    const a = (d.size > 1 ? 0.75 : 0.55) * (fx ? 0.6 + 0.4 * Math.sin(t / 45 + i * 1.7) : 1);
+    g.fillStyle = `rgba(255,242,215,${a.toFixed(2)})`;
+    g.fillRect(snap(px), snap(y + bob), d.size, d.size);
+  });
+}
+
+function drawKael() {
+  const walking = Math.abs(vel) > 0.05, bob = walking ? Math.round(Math.abs(Math.sin(t / 5))) : 0;
+  const x = snap(kx - camX + W / 2 - 8), y = FLOOR + 2 - 32 - bob;
+  g.fillStyle = '#1b1520'; g.fillRect(x + 1, FLOOR + 1, 15, 2);
+  g.fillStyle = '#22c3d6'; g.fillRect(x, y, 16, 32);
+  g.fillStyle = '#7ff3ff'; g.fillRect(x, y, 4, 32);   // rim light on the sunlit (left) side
+}
+
+// one warm colour grade over the whole scene, and darker edges, to tie the pieces together
+function grade() {
+  if (!fx) return;
+  g.save();
+  g.globalCompositeOperation = 'soft-light'; g.globalAlpha = 0.3; g.fillStyle = '#ffb46a'; g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+  const v = g.createRadialGradient(W / 2, H * 0.55, H * 0.35, W / 2, H * 0.55, W * 0.72);
+  v.addColorStop(0, 'rgba(30,18,30,0)'); v.addColorStop(1, 'rgba(30,18,30,0.5)');
+  g.fillStyle = v; g.fillRect(0, 0, W, H);
+  g.restore();
+}
+
+function frame() {
+  t++;
+  const dir = auto ? 1 : (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  if (dir) { vel += dir * ACC; facing = dir; } else vel -= Math.sign(vel) * Math.min(Math.abs(vel), FRICTION);
+  vel = Math.max(-MAXV, Math.min(MAXV, vel));
+  kx += vel;
+  if (fx) {
+    if (Math.abs(vel) > 0.3) look += (facing * LOOK_AHEAD - look) * LOOK_EASE;   // the lead only changes while walking
+    camX += (kx + look - camX) * CAM_EASE;
+  } else { camX = kx; look = 0; }
+
+  if (loaded >= names.length * 2) {
+    const set = sets[art];
+    for (let x = 0; x < W; x += set.sky.width) g.drawImage(set.sky, x, 0);
+    g.fillStyle = '#2e2229'; g.fillRect(0, FLOOR, W, H - FLOOR);
+    tileStrip(g, set.clouds, 'clouds', 4);
+    tinted(HAZE, TINT.ridge, c => tileStrip(c, set.ridge, 'ridge', FLOOR + 2 - set.ridge.height));
+    tinted(HAZE, TINT.landmark, c => drawLayer(c, 'landmark'));
+    tinted(HAZE, TINT.outskirts, c => tileStrip(c, set.outskirts, 'outskirts', FLOOR - 74));
+    tinted(HAZE, TINT.town, c => tileStrip(c, set.town, 'town', 92));
+    hazeBand(HAZE_BANDS[0], 'town');
+    drawDust(DUST[0]);
+    tinted(HAZE, TINT.back, c => drawLayer(c, 'back'));
+    hazeBand(HAZE_BANDS[1], 'back');
+    lightShafts();
+    tinted(HAZE, TINT.building, c => drawLayer(c, 'building'));
+    drawLayer(g, 'prop');
+    streetStrip(g, set.streetmix, FLOOR - 4);
+    if (fx) roadDetail();
+    kerb(FLOOR - 5);
+    if (fx) baseDust();
+    if (fx) {   // the walkable edge: a sunlit lip on top, the street darkening toward the bottom of the screen
+      g.fillStyle = 'rgba(255,226,168,0.35)'; g.fillRect(0, FLOOR - 4, W, 1);
+      const sh = g.createLinearGradient(0, FLOOR + 6, 0, H);
+      sh.addColorStop(0, 'rgba(46,34,41,0)'); sh.addColorStop(1, 'rgba(46,34,41,0.55)');
+      g.fillStyle = sh; g.fillRect(0, FLOOR + 6, W, H - FLOOR - 6);
+    }
+    drawDust(DUST[1]);
+    drawKael();
+    tinted('#1a1220', 0.5, c => drawLayer(c, 'near'));   // near pieces: darker and cooler, so they read as close
+    drawDust(DUST[2]);
+    grade();
+  }
+  document.getElementById('info').textContent = (fx
+    ? 'Effects: depth colour, haze bands, breathing light shafts, bobbing dust, shell glints, swaying lanterns, line-scroll street, colour grade, gentle camera lead. '
+    : 'Effects off: the plain layers, camera locked to Kael. ') +
+    `Showing: ${art === '16bit' ? '16-bit (one 121-colour palette)' : 'original painting, shrunk only'}.`;
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------- controls
+function setZoom(z) { zoom = z; cv.style.maxWidth = W * z + 'px';
+  document.getElementById('zoom').textContent = 'Zoom ×' + z; }
+setZoom(3);
+addEventListener('keydown', e => {
+  if (['ArrowLeft', 'a', 'A'].includes(e.key)) keys.left = true;
+  if (['ArrowRight', 'd', 'D'].includes(e.key)) keys.right = true;
+});
+addEventListener('keyup', e => {
+  if (['ArrowLeft', 'a', 'A'].includes(e.key)) keys.left = false;
+  if (['ArrowRight', 'd', 'D'].includes(e.key)) keys.right = false;
+});
+const btn = id => document.getElementById(id);
+for (const [id, k] of [['wl', 'left'], ['wr', 'right']]) {
+  const b = btn(id);
+  b.addEventListener('pointerdown', e => { keys[k] = true; b.setPointerCapture(e.pointerId); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, () => { keys[k] = false; });
+}
+btn('auto').onclick = () => { auto = !auto; btn('auto').classList.toggle('on', auto); };
+btn('fx').onclick = () => { fx = !fx; btn('fx').textContent = fx ? 'Effects on' : 'Effects off'; btn('fx').classList.toggle('on', fx); };
+btn('art').onclick = () => { art = art === '16bit' ? 'raw' : '16bit';
+  btn('art').textContent = art === '16bit' ? '16-bit' : 'Original painting'; btn('art').classList.toggle('on', art === '16bit'); };
+btn('para').onclick = () => { parallax = !parallax;
+  btn('para').textContent = parallax ? 'Parallax on' : 'Parallax off (flat)'; btn('para').classList.toggle('on', parallax); };
+btn('zoom').onclick = () => setZoom(zoom === 2 ? 3 : zoom === 3 ? 4 : 2);
+frame();
+</script>
