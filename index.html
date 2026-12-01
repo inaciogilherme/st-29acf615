@@ -207,7 +207,7 @@ function tileStrip(c, im, layer, y) {
 
 // Every foreground piece fades to see-through while it is in front of Kael, then turns solid again once he is past.
 // It starts to fade a little before it reaches him (FADE_ROOM pixels), and eases slowly, so it melts rather than blinks.
-const FADE = {}, FADE_MIN = 0.28, FADE_ROOM = 44, FADE_EASE = 0.045;
+const FADE = {}, FADE_MIN = 0.45, FADE_ROOM = 44, FADE_EASE = 0.045;
 const smooth = v => v * v * (3 - 2 * v);
 function drawLayer(c, layer) {
   const L = LAYOUT[layer], set = sets[art], shift = camX * sp(layer);
@@ -409,12 +409,13 @@ function ground(set) {
 }
 
 // sand and rubble drifted into the corners where a building meets a gap: one per gap, on alternate sides
+const DRIFTS = ['drift4', 'drift1', 'drift5', 'drift3'];   // the big sand heap (drift2) read as a blob, so it is left out
 function placeDrifts() {
   const set = sets['16bit'], its = LAYOUT.building.items, out = [];
   let k = 0;
   its.forEach(([n, x, , , , openRight], i) => {
     if (!openRight) return;
-    const d = 'drift' + (k % 5 + 1), w = set[d].width, right = k % 2 === 0 || i + 1 >= its.length;
+    const d = DRIFTS[k % DRIFTS.length], w = set[d].width, right = k % 2 === 0 || i + 1 >= its.length;
     // against this building's right wall (heap on the left), or the next building's left wall (flipped)
     out.push([d, right ? x + set[n].width - Math.round(w * 0.4) : its[i + 1][1] - Math.round(w * 0.6), !right]);
     k++;
@@ -491,7 +492,7 @@ function frame() {
     ground(set);
     if (fx) {   // the earth under the walkway falls into cool shade toward the bottom of the screen
       const sh = g.createLinearGradient(0, FLOOR + 8, 0, H);
-      sh.addColorStop(0, 'rgba(40,32,66,0.2)'); sh.addColorStop(1, 'rgba(28,22,52,0.7)');
+      sh.addColorStop(0, 'rgba(40,32,66,0.05)'); sh.addColorStop(1, 'rgba(28,22,52,0.42)');   // light enough that the painted stones show
       g.fillStyle = sh; g.fillRect(0, FLOOR + 8, W, H - FLOOR - 8);
     }
     drawDust(DUST[1]);
