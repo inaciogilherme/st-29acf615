@@ -130,7 +130,7 @@ function ready() {
   for (const s of Object.keys(sets)) for (const n of PLAY) BOOST[s][n] = boosted(sets[s][n]);
 }
 
-// a copy of a piece with a little more contrast (darks darker, lights lighter) and a little more colour
+// a copy of a building-row piece: a little darker and quieter, with cool blue-violet in its shadows
 function boosted(im) {
   const c = document.createElement('canvas'); c.width = im.width; c.height = im.height;
   const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(im, 0, 0);
@@ -138,9 +138,13 @@ function boosted(im) {
   for (let i = 0; i < d.length; i += 4) {
     if (!d[i + 3]) continue;
     const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    const cool = Math.max(0, 1 - l / 110) * 0.45;                    // how far a dark pixel leans to blue-violet
+    const COOL = [58, 48, 88];
     for (let k = 0; k < 3; k++) {
-      const sat = l + (d[i + k] - l) * 1.12;
-      d[i + k] = Math.max(0, Math.min(255, (sat - 120) * 1.14 + 120));
+      let v = l + (d[i + k] - l) * 0.88;                             // a little less saturated
+      v = ((v - 120) * 1.1 + 120) * 0.88;                            // still crisp, but darker overall
+      v = v + (COOL[k] - v) * cool;
+      d[i + k] = Math.max(0, Math.min(255, v));
     }
   }
   x.putImageData(id, 0, 0);
@@ -210,11 +214,35 @@ function streetStrip(c, im, y) {
 
 // Every foreground piece fades to see-through while it is in front of Kael, then turns solid again once he is past.
 // It starts to fade a little before it reaches him (FADE_ROOM pixels), and eases slowly, so it melts rather than blinks.
-const FADE = {}, FADE_MIN = 0.28, FADE_ROOM = 44, FADE_EASE = 0.045;
+const FADE = {}, FADE_MIN = 0.3, FADE_ROOM = 44, FADE_EASE = 0.045;
 const smooth = v => v * v * (3 - 2 * v);
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+const HOLES = Array.from({ length: 17 }, (_, level) => {          // level = how many of each 4x4 pixels are cut away
+  const p = document.createElement('canvas'); p.width = p.height = 4;
+  const x = p.getContext('2d'); x.fillStyle = '#000';
+  BAYER.forEach((v, i) => { if (v < level) x.fillRect(i % 4, i >> 2, 1, 1); });
+  return p;
+});
+const fadeC = document.createElement('canvas'); fadeC.width = W * S; fadeC.height = H * S;
+const fc = fadeC.getContext('2d'); fc.imageSmoothingEnabled = false; fc.setTransform(S, 0, 0, S, 0, 0);
+function drawFaded(c, im, X, y, flip, a) {
+  fc.clearRect(0, 0, W, H);
+  if (flip) { fc.save(); fc.translate(X + im.width, 0); fc.scale(-1, 1); fc.drawImage(im, 0, y); fc.restore(); }
+  else fc.drawImage(im, X, y);
+  fc.save(); fc.translate(X, y);
+  fc.globalCompositeOperation = 'source-atop'; fc.globalAlpha = (1 - a) * 0.7; fc.fillStyle = '#16101c';
+  fc.fillRect(0, 0, im.width, im.height);                         // darker as it fades: a silhouette, never a pale ghost
+  fc.globalAlpha = 1; fc.globalCompositeOperation = 'destination-out';
+  // the dither is cut at screen-pixel size (a third of a game pixel), so it reads as a soft see-through, not a mesh
+  fc.setTransform(1, 0, 0, 1, Math.round(X * S), Math.round(y * S));
+  fc.fillStyle = fc.createPattern(HOLES[Math.round((1 - a) * 16)], 'repeat');
+  fc.fillRect(0, 0, im.width * S, im.height * S);
+  fc.restore();
+  c.drawImage(fadeC, 0, 0, W, H);
+}
 function drawLayer(c, layer) {
   const L = LAYOUT[layer], set = sets[art], shift = camX * sp(layer);
-  const kL = kx - camX + W / 2 - 8, kR = kL + 16, kT = FLOOR - 30, kB = FLOOR + 2;   // Kael on screen
+  const kL = kx - camX + W / 2 - 8, kR = kL + 16, kT = FLOOR - 34, kB = FLOOR - 2;   // Kael on screen
   for (const [n, x, flip, anchor, openLeft, openRight] of L.items) {
     const im = (fx && BOOST[art][n]) || set[n];
     const sx = mod(x - shift + W / 2, L.period) - W / 2;
@@ -232,10 +260,9 @@ function drawLayer(c, layer) {
         FADE[key] = f + (target - f) * FADE_EASE;
         a = FADE[key];
       }
-      c.globalAlpha = a;
-      if (flip) { c.save(); c.translate(X + im.width, 0); c.scale(-1, 1); c.drawImage(im, 0, y); c.restore(); }
+      if (a < 0.97) drawFaded(c, im, X, y, flip, a);
+      else if (flip) { c.save(); c.translate(X + im.width, 0); c.scale(-1, 1); c.drawImage(im, 0, y); c.restore(); }
       else c.drawImage(im, X, y);
-      c.globalAlpha = 1;
       if (fx && GLINTS[n]) glint(c, n, X, y, im.width, flip, x);
       if (fx && layer === 'building') { foundation(c, set[n], X, y, x); openEnds(c, set[n], X, y, flip, openLeft, openRight, x); }
     }
@@ -318,7 +345,7 @@ function openEnds(c, im, X, y, flip, openLeft, openRight, seed) {
 }
 
 function shadow(c, x, y, w) {
-  c.fillStyle = '#2e2229';
+  c.fillStyle = '#2a2240';
   for (let yy = 0; yy < 3; yy++) for (let xx = (yy % 2); xx < w + 6; xx += yy === 0 ? 1 : 2)
     c.fillRect(x - 3 + xx, y - 1 + yy, 1, 1);
 }
@@ -410,7 +437,7 @@ function roadDetail() {
       else if (patch < -1.15) { g.fillStyle = 'rgba(242,211,160,0.12)'; g.fillRect(px, y, 4, 1); }
     }
     // two cart ruts: dark worn lines with a lit lower lip, broken here and there
-    for (const [ry, len] of [[9, 0], [21, 1]]) {
+    for (const [ry, len] of [[13, 0], [24, 1]]) {
       if (r !== ry && r !== ry + 1) continue;
       for (let wx = Math.floor((s - 8) / 6) * 6; wx < s + W + 8; wx += 6) {
         if (hash(wx * 0.37 + len) < 0.4) continue;                // ruts come and go, never one ruled line
@@ -421,7 +448,7 @@ function roadDetail() {
   }
   // small stones: anchored in the world on their own line, bigger lower down
   for (let i = 0; i < 3; i++) {
-    const r = [10, 19, 31][i], y = top + r, size = 1 + i;
+    const r = [15, 22, 32][i], y = top + r, size = 1 + i;
     const s = camX * sp('ground') * (1 + 0.3 * Math.pow(r / (h - 1), 1.3));
     for (let wx = Math.floor((s - 10) / 23) * 23; wx < s + W + 10; wx += 23) {
       if (hash(wx + i * 101) > 0.35) continue;
@@ -436,15 +463,19 @@ function roadDetail() {
 // so it is always clear where the floor is. The road in front of it falls away into shade.
 function walkway(y, h) {
   const s = camX * sp('ground');
-  g.fillStyle = 'rgba(242,211,160,0.2)'; g.fillRect(0, y, W, h);              // lighter, sun-baked stone
-  g.fillStyle = 'rgba(255,230,180,0.5)'; g.fillRect(0, y, W, 1);              // the lit top edge
-  g.fillStyle = 'rgba(46,34,41,0.5)'; g.fillRect(0, y + h - 1, W, 1);          // the lip where it drops to the road
-  g.fillStyle = 'rgba(46,34,41,0.22)'; g.fillRect(0, y + h, W, 1);
+  g.fillStyle = '#a5714c'; g.fillRect(0, y, W, h);                            // solid sun-baked stone
+  const sg = g.createLinearGradient(0, y, 0, y + h);                            // lit at the back, shaded at the front
+  sg.addColorStop(0, 'rgba(255,224,170,0.25)'); sg.addColorStop(1, 'rgba(40,32,66,0.3)');
+  g.fillStyle = sg; g.fillRect(0, y, W, h);
+  g.fillStyle = '#e8b47a'; g.fillRect(0, y, W, 1);                             // the lit top edge: where feet go
+  g.fillStyle = '#3a2c46'; g.fillRect(0, y + h - 1, W, 1);                     // the lip where it drops to the road
+  g.fillStyle = 'rgba(28,22,52,0.45)'; g.fillRect(0, y + h, W, 2);
   // joints between slabs of uneven length, laid out along the world so they stay put as the camera moves
   for (let x0 = Math.floor((s - 30) / 13) * 13; x0 < s + W + 30; ) {
     const len = 11 + Math.floor(hash(x0 * 0.71) * 9);
     const px = snap(x0 - s);
     g.fillStyle = 'rgba(46,34,41,0.32)'; g.fillRect(px, y + 1, 1, h - 2);
+    if (hash(x0 * 2.7) < 0.5) { g.fillStyle = 'rgba(46,34,41,0.2)'; g.fillRect(px + 1, y + 1 + Math.floor(h / 2), len - 1, 1); }   // a few slabs split across
     if (hash(x0 * 1.3) < 0.35) { g.fillStyle = 'rgba(46,34,41,0.18)'; g.fillRect(px + 3, y + 2 + Math.floor(hash(x0) * 2), 2, 1); }   // a chip
     x0 += len;
   }
@@ -483,8 +514,8 @@ function drawDust(d) {
 
 function drawKael() {
   const walking = Math.abs(vel) > 0.05, bob = walking ? Math.round(Math.abs(Math.sin(t / 5))) : 0;
-  const x = snap(kx - camX + W / 2 - 8), y = FLOOR + 2 - 32 - bob;
-  g.fillStyle = '#1b1520'; g.fillRect(x + 1, FLOOR + 1, 15, 2);
+  const x = snap(kx - camX + W / 2 - 8), y = FLOOR - 2 - 32 - bob;   // feet on the walkway's lit edge
+  g.fillStyle = '#1b1520'; g.fillRect(x - 1, FLOOR - 2, 19, 2);
   g.fillStyle = '#22c3d6'; g.fillRect(x, y, 16, 32);
   g.fillStyle = '#7ff3ff'; g.fillRect(x, y, 4, 32);   // rim light on the sunlit (left) side
 }
@@ -493,10 +524,10 @@ function drawKael() {
 function grade() {
   if (!fx) return;
   g.save();
-  g.globalCompositeOperation = 'soft-light'; g.globalAlpha = 0.3; g.fillStyle = '#ffb46a'; g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'soft-light'; g.globalAlpha = 0.2; g.fillStyle = '#ffb46a'; g.fillRect(0, 0, W, H);
   g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
   const v = g.createRadialGradient(W / 2, H * 0.55, H * 0.35, W / 2, H * 0.55, W * 0.72);
-  v.addColorStop(0, 'rgba(30,18,30,0)'); v.addColorStop(1, 'rgba(30,18,30,0.5)');
+  v.addColorStop(0, 'rgba(26,20,44,0)'); v.addColorStop(1, 'rgba(26,20,44,0.5)');
   g.fillStyle = v; g.fillRect(0, 0, W, H);
   g.restore();
 }
@@ -533,14 +564,12 @@ function frame() {
     drawLayer(g, 'prop');
     streetStrip(g, set.streetmix, FLOOR - 4);
     if (fx) roadDetail();
-    kerb(FLOOR - 5);
     if (fx) baseDust();
     if (fx) {   // the walkable edge: a sunlit lip on top, the street darkening toward the bottom of the screen
-      g.fillStyle = 'rgba(255,226,168,0.35)'; g.fillRect(0, FLOOR - 4, W, 1);
-      walkway(FLOOR - 1, 6);
-      const sh = g.createLinearGradient(0, FLOOR + 6, 0, H);
-      sh.addColorStop(0, 'rgba(46,34,41,0.12)'); sh.addColorStop(1, 'rgba(46,34,41,0.72)');
-      g.fillStyle = sh; g.fillRect(0, FLOOR + 6, W, H - FLOOR - 6);
+      walkway(FLOOR - 2, 10);
+      const sh = g.createLinearGradient(0, FLOOR + 8, 0, H);   // the road in front falls into cool shade
+      sh.addColorStop(0, 'rgba(40,32,66,0.3)'); sh.addColorStop(1, 'rgba(28,22,52,0.78)');
+      g.fillStyle = sh; g.fillRect(0, FLOOR + 8, W, H - FLOOR - 8);
     }
     drawDust(DUST[1]);
     drawKael();
