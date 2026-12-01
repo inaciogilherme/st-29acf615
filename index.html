@@ -208,10 +208,13 @@ function streetStrip(c, im, y) {
   }
 }
 
-const FADE = {};   // how solid each standing foreground piece is right now (1 = solid)
+// Every foreground piece fades to see-through while it is in front of Kael, then turns solid again once he is past.
+// It starts to fade a little before it reaches him (FADE_ROOM pixels), and eases slowly, so it melts rather than blinks.
+const FADE = {}, FADE_MIN = 0.28, FADE_ROOM = 44, FADE_EASE = 0.045;
+const smooth = v => v * v * (3 - 2 * v);
 function drawLayer(c, layer) {
   const L = LAYOUT[layer], set = sets[art], shift = camX * sp(layer);
-  const kL = kx - camX + W / 2 - 8 - 6, kR = kL + 16 + 12;   // Kael on screen, with a little room around him
+  const kL = kx - camX + W / 2 - 8, kR = kL + 16, kT = FLOOR - 30, kB = FLOOR + 2;   // Kael on screen
   for (const [n, x, flip, anchor, openLeft, openRight] of L.items) {
     const im = (fx && BOOST[art][n]) || set[n];
     const sx = mod(x - shift + W / 2, L.period) - W / 2;
@@ -221,9 +224,12 @@ function drawLayer(c, layer) {
       const y = anchor === 'top' ? -2 : BASE[layer] - im.height, X = snap(px + sway);
       if (layer === 'building' || layer === 'prop') shadow(c, X, BASE[layer], im.width);
       let a = 1;
-      if (layer === 'near' && anchor !== 'top' && fx) {   // see-through while Kael is behind it, then solid again
-        const key = n + x, over = X < kR && X + im.width > kL && y < FLOOR;
-        FADE[key] = (FADE[key] ?? 1) + ((over ? 0.3 : 1) - (FADE[key] ?? 1)) * 0.15;
+      if (layer === 'near' && fx) {   // see-through while Kael is behind it (standing and hanging pieces alike)
+        const key = n + x, f = FADE[key] ?? 1;
+        const gap = Math.max(kL - (X + im.width), X - kR, 0);             // 0 when it is right in front of him
+        const behind = y < kB && y + im.height > kT;                       // does it reach down to his height at all?
+        const target = behind ? FADE_MIN + (1 - FADE_MIN) * smooth(Math.min(gap / FADE_ROOM, 1)) : 1;
+        FADE[key] = f + (target - f) * FADE_EASE;
         a = FADE[key];
       }
       c.globalAlpha = a;
