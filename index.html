@@ -381,7 +381,7 @@ function baseDust() {
         const hgt = v > 0.9 ? 4 : v > 0.3 ? 3 : v > -0.3 ? 2 : v > -0.9 ? 1 : 0;
         for (let k = 0; k < hgt; k++) {
           g.fillStyle = k === hgt - 1 ? '#c98b4e' : '#a8774f';
-          g.fillRect(snap(px) + i, FLOOR - 5 - k + 1, 1, 1);
+          g.fillRect(snap(px) + i, FLOOR - 3 - k, 1, 1);
         }
       }
     }
