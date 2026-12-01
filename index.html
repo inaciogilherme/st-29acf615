@@ -535,7 +535,7 @@ btn('para').onclick = () => { parallax = !parallax;
   btn('para').textContent = parallax ? 'Parallax on' : 'Parallax off (flat)'; btn('para').classList.toggle('on', parallax); };
 // test: a punchier, more game-like look over the whole picture (richer colour, a touch more contrast).
 // Done by the browser on the finished picture, so it costs nothing per frame.
-const VIVID = 'saturate(1.3) contrast(1.08) brightness(1.03)';
+const VIVID = 'saturate(1.18) contrast(1.05) brightness(1.02)';
 let vivid = true;
 cv.style.filter = VIVID;
 btn('vivid').onclick = () => { vivid = !vivid; cv.style.filter = vivid ? VIVID : 'none';
