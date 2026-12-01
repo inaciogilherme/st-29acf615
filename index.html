@@ -50,8 +50,13 @@ const SPEED = { sky: 0, clouds: 0.04, ridge: 0.1, landmark: 0.15, outskirts: 0.2
   shaft: 0.7, building: 0.8, cable: 0.8, prop: 0.8, ground: 1, near: 1.35 };
 
 // how far each layer is pulled toward the haze colour (depth by colour, as in Dead Cells / Ori)
-const TINT = { ridge: 0.35, landmark: 0.35, outskirts: 0.3, town: 0.25, back: 0.15, building: 0.04 };
+const TINT = { ridge: 0.5, landmark: 0.48, outskirts: 0.42, town: 0.34, back: 0.2, building: 0 };
 const HAZE = '#f2d3a0';
+const FAR_HAZE = '#f1e3d3';   // the far distance: paler and a little cooler than the warm street, so the two layers separate
+// the walkable layer (buildings and props) gets a little more contrast and colour than the distance
+const PLAY = ['house', 'shed', 'maskshop', 'chapel', 'boarding', 'workshop', 'ruin', 'tower1', 'tower2',
+  'prop1', 'prop2', 'prop3', 'prop4', 'street1', 'street2', 'street3', 'street4', 'street5'];
+const BOOST = { '16bit': {}, raw: {} };
 
 // where each kit piece stands along its layer (x in native pixels), and how long the layer is before it repeats.
 // third value true = flipped; 'top' = hangs from the top of the screen
@@ -122,6 +127,24 @@ function ready() {
   buildRow('back', BACK_ROW);
   GLINTS = findGlints();
   HAZE_BANDS = [makeHazeBand(110, 0.45), makeHazeBand(60, 0.22)];
+  for (const s of Object.keys(sets)) for (const n of PLAY) BOOST[s][n] = boosted(sets[s][n]);
+}
+
+// a copy of a piece with a little more contrast (darks darker, lights lighter) and a little more colour
+function boosted(im) {
+  const c = document.createElement('canvas'); c.width = im.width; c.height = im.height;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(im, 0, 0);
+  const id = x.getImageData(0, 0, im.width, im.height), d = id.data;
+  for (let i = 0; i < d.length; i += 4) {
+    if (!d[i + 3]) continue;
+    const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    for (let k = 0; k < 3; k++) {
+      const sat = l + (d[i + k] - l) * 1.12;
+      d[i + k] = Math.max(0, Math.min(255, (sat - 120) * 1.14 + 120));
+    }
+  }
+  x.putImageData(id, 0, 0);
+  return c;
 }
 
 function makeCables() {
@@ -185,18 +208,28 @@ function streetStrip(c, im, y) {
   }
 }
 
+const FADE = {};   // how solid each standing foreground piece is right now (1 = solid)
 function drawLayer(c, layer) {
   const L = LAYOUT[layer], set = sets[art], shift = camX * sp(layer);
+  const kL = kx - camX + W / 2 - 8 - 6, kR = kL + 16 + 12;   // Kael on screen, with a little room around him
   for (const [n, x, flip, anchor, openLeft, openRight] of L.items) {
-    const im = set[n];
+    const im = (fx && BOOST[art][n]) || set[n];
     const sx = mod(x - shift + W / 2, L.period) - W / 2;
     for (const px of [sx, sx - L.period, sx + L.period]) {
       if (px > W || px + im.width < 0) continue;
       const sway = anchor === 'top' && fx && !CALM ? Math.sin(t / 55 + x) * 1.5 : 0;   // hanging lanterns and awnings sway a little
       const y = anchor === 'top' ? -2 : BASE[layer] - im.height, X = snap(px + sway);
       if (layer === 'building' || layer === 'prop') shadow(c, X, BASE[layer], im.width);
+      let a = 1;
+      if (layer === 'near' && anchor !== 'top' && fx) {   // see-through while Kael is behind it, then solid again
+        const key = n + x, over = X < kR && X + im.width > kL && y < FLOOR;
+        FADE[key] = (FADE[key] ?? 1) + ((over ? 0.3 : 1) - (FADE[key] ?? 1)) * 0.15;
+        a = FADE[key];
+      }
+      c.globalAlpha = a;
       if (flip) { c.save(); c.translate(X + im.width, 0); c.scale(-1, 1); c.drawImage(im, 0, y); c.restore(); }
       else c.drawImage(im, X, y);
+      c.globalAlpha = 1;
       if (fx && GLINTS[n]) glint(c, n, X, y, im.width, flip, x);
       if (fx && layer === 'building') { foundation(c, set[n], X, y, x); openEnds(c, set[n], X, y, flip, openLeft, openRight, x); }
     }
@@ -382,7 +415,7 @@ function roadDetail() {
   }
   // small stones: anchored in the world on their own line, bigger lower down
   for (let i = 0; i < 3; i++) {
-    const r = [6, 17, 30][i], y = top + r, size = 1 + i;
+    const r = [10, 19, 31][i], y = top + r, size = 1 + i;
     const s = camX * sp('ground') * (1 + 0.3 * Math.pow(r / (h - 1), 1.3));
     for (let wx = Math.floor((s - 10) / 23) * 23; wx < s + W + 10; wx += 23) {
       if (hash(wx + i * 101) > 0.35) continue;
@@ -390,6 +423,24 @@ function roadDetail() {
       g.fillStyle = '#5a3e36'; g.fillRect(px, y, size + 1, size);
       g.fillStyle = '#c98b4e'; g.fillRect(px, y, size, 1);
     }
+  }
+}
+
+// The walkway Kael stands on: a band of worn, sunlit flagstones with a bright top edge and a dark lower lip,
+// so it is always clear where the floor is. The road in front of it falls away into shade.
+function walkway(y, h) {
+  const s = camX * sp('ground');
+  g.fillStyle = 'rgba(242,211,160,0.2)'; g.fillRect(0, y, W, h);              // lighter, sun-baked stone
+  g.fillStyle = 'rgba(255,230,180,0.5)'; g.fillRect(0, y, W, 1);              // the lit top edge
+  g.fillStyle = 'rgba(46,34,41,0.5)'; g.fillRect(0, y + h - 1, W, 1);          // the lip where it drops to the road
+  g.fillStyle = 'rgba(46,34,41,0.22)'; g.fillRect(0, y + h, W, 1);
+  // joints between slabs of uneven length, laid out along the world so they stay put as the camera moves
+  for (let x0 = Math.floor((s - 30) / 13) * 13; x0 < s + W + 30; ) {
+    const len = 11 + Math.floor(hash(x0 * 0.71) * 9);
+    const px = snap(x0 - s);
+    g.fillStyle = 'rgba(46,34,41,0.32)'; g.fillRect(px, y + 1, 1, h - 2);
+    if (hash(x0 * 1.3) < 0.35) { g.fillStyle = 'rgba(46,34,41,0.18)'; g.fillRect(px + 3, y + 2 + Math.floor(hash(x0) * 2), 2, 1); }   // a chip
+    x0 += len;
   }
 }
 
@@ -458,12 +509,15 @@ function frame() {
   if (loaded >= names.length * 2) {
     const set = sets[art];
     for (let x = 0; x < W; x += set.sky.width) g.drawImage(set.sky, x, 0);
+    if (fx) { const sk = g.createLinearGradient(0, 0, 0, 120);
+      sk.addColorStop(0, 'rgba(244,232,220,0.38)'); sk.addColorStop(1, 'rgba(244,232,220,0)');
+      g.fillStyle = sk; g.fillRect(0, 0, W, 120); }
     g.fillStyle = '#2e2229'; g.fillRect(0, FLOOR, W, H - FLOOR);
     tileStrip(g, set.clouds, 'clouds', 4);
-    tinted(HAZE, TINT.ridge, c => tileStrip(c, set.ridge, 'ridge', FLOOR + 2 - set.ridge.height));
-    tinted(HAZE, TINT.landmark, c => drawLayer(c, 'landmark'));
-    tinted(HAZE, TINT.outskirts, c => tileStrip(c, set.outskirts, 'outskirts', FLOOR - 74));
-    tinted(HAZE, TINT.town, c => tileStrip(c, set.town, 'town', 92));
+    tinted(FAR_HAZE, TINT.ridge, c => tileStrip(c, set.ridge, 'ridge', FLOOR + 2 - set.ridge.height));
+    tinted(FAR_HAZE, TINT.landmark, c => drawLayer(c, 'landmark'));
+    tinted(FAR_HAZE, TINT.outskirts, c => tileStrip(c, set.outskirts, 'outskirts', FLOOR - 74));
+    tinted(FAR_HAZE, TINT.town, c => tileStrip(c, set.town, 'town', 92));
     hazeBand(HAZE_BANDS[0], 'town');
     drawDust(DUST[0]);
     tinted(HAZE, TINT.back, c => drawLayer(c, 'back'));
@@ -477,8 +531,9 @@ function frame() {
     if (fx) baseDust();
     if (fx) {   // the walkable edge: a sunlit lip on top, the street darkening toward the bottom of the screen
       g.fillStyle = 'rgba(255,226,168,0.35)'; g.fillRect(0, FLOOR - 4, W, 1);
+      walkway(FLOOR - 1, 6);
       const sh = g.createLinearGradient(0, FLOOR + 6, 0, H);
-      sh.addColorStop(0, 'rgba(46,34,41,0)'); sh.addColorStop(1, 'rgba(46,34,41,0.55)');
+      sh.addColorStop(0, 'rgba(46,34,41,0.12)'); sh.addColorStop(1, 'rgba(46,34,41,0.72)');
       g.fillStyle = sh; g.fillRect(0, FLOOR + 6, W, H - FLOOR - 6);
     }
     drawDust(DUST[1]);
