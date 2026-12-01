@@ -26,6 +26,7 @@
     <button id="fx" class="on">Effects on</button>
     <button id="art" class="on">16-bit</button>
     <button id="para" class="on">Parallax on</button>
+    <button id="vivid" class="on">Vibrant on</button>
     <button id="zoom">Zoom ×3</button>
   </div>
   <canvas id="c"></canvas>
@@ -532,6 +533,13 @@ btn('art').onclick = () => { art = art === '16bit' ? 'raw' : '16bit';
   btn('art').textContent = art === '16bit' ? '16-bit' : 'Original painting'; btn('art').classList.toggle('on', art === '16bit'); };
 btn('para').onclick = () => { parallax = !parallax;
   btn('para').textContent = parallax ? 'Parallax on' : 'Parallax off (flat)'; btn('para').classList.toggle('on', parallax); };
+// test: a punchier, more game-like look over the whole picture (richer colour, a touch more contrast).
+// Done by the browser on the finished picture, so it costs nothing per frame.
+const VIVID = 'saturate(1.3) contrast(1.08) brightness(1.03)';
+let vivid = true;
+cv.style.filter = VIVID;
+btn('vivid').onclick = () => { vivid = !vivid; cv.style.filter = vivid ? VIVID : 'none';
+  btn('vivid').textContent = vivid ? 'Vibrant on' : 'Vibrant off'; btn('vivid').classList.toggle('on', vivid); };
 btn('zoom').onclick = () => setZoom(zoom === 2 ? 3 : zoom === 3 ? 4 : 2);
 frame();
 </script>
