@@ -51,13 +51,14 @@ const SPEED = { sky: 0, clouds: 0.04, ridge: 0.1, landmark: 0.15, outskirts: 0.2
   shaft: 0.7, building: 0.8, cable: 0.8, drift: 0.8, prop: 0.8, ground: 1, near: 1.35 };
 
 // how far each layer is pulled toward the haze colour (depth by colour, as in Dead Cells / Ori)
-const TINT = { ridge: 0.5, landmark: 0.48, outskirts: 0.42, town: 0.34, back: 0.2, building: 0 };
+const TINT = { ridge: 0.55, landmark: 0.52, outskirts: 0.46, town: 0.38, back: 0.26, building: 0 };
+const BACK_HAZE = '#e8d6cc';   // the back row: between the warm street and the cool distance
 const HAZE = '#f2d3a0';
-const FAR_HAZE = '#f1e3d3';   // the far distance: paler and a little cooler than the warm street, so the two layers separate
+const FAR_HAZE = '#ddd3e2';   // the far distance: paler and a little cooler than the warm street, so the two layers separate
 // the walkable layer (buildings and props) gets a little more contrast and colour than the distance
 const PLAY = ['house', 'shed', 'maskshop', 'chapel', 'boarding', 'workshop', 'ruin', 'tower1', 'tower2',
   'prop1', 'prop2', 'prop3', 'prop4', 'street1', 'street2', 'street3', 'street4', 'street5',
-  'drift1', 'drift2', 'drift3', 'drift4', 'drift5'];
+  'drift1', 'drift2', 'drift3', 'drift4', 'drift5', 'gardenwall'];
 const BOOST = { '16bit': {}, raw: {} };
 
 // where each kit piece stands along its layer (x in native pixels), and how long the layer is before it repeats.
@@ -69,19 +70,20 @@ const LAYOUT = {
   prop: { period: 0, items: [] },       // built from the props given with the gaps in BUILDING_ROW
   near: { period: 1900, items: [
     ['near1', 60], ['frame3', 300, false, 'top'], ['near3', 420], ['frame1', 640],
-    ['frame2', 1000, false, 'top'], ['frame4', 1240], ['near4', 1500] ] },   // no dark flag post; one hanging lantern per loop
+    ['frame2', 1000, false, 'top'], ['frame4', 1240] ] },   // no dark flag post; one hanging lantern per loop
 };
 // The street: each building once (no repeats in a loop). Neighbours that would share a wall touch;
 // the rest keep a gap. A gap can hold one prop, standing in the open space between buildings, never over a
 // window or door: {gap: width, prop: name}. Freestanding by nature: the ruin, the towers and the old chapel.
 const BUILDING_ROW = [
   'house', 'shed', { gap: 34, prop: 'prop1', at: 0.25 },   // a street lamp at the corner of the shed
+  'tower2', { gap: 46, prop: 'prop2' },                    // the bell tower, then the notice board standing in the open
   'boarding', 'maskshop', { gap: 52, prop: 'prop3', at: 0.05 },   // the well against the shop corner, at the edge of the square
   'ruin', { gap: 30, prop: 'street4' },                    // rubble fallen from the ruin
-  'tower1', { gap: 24 },
+  'tower1', { gap: 40 },
+  'gardenwall', { gap: 30 },                               // a quiet stretch: a low garden wall and open sky before the chapel
   'chapel', { gap: 36, prop: 'prop4' },                    // crates stacked in the lane
   'workshop', { gap: 44, prop: 'street1' },                // the workshop's hand cart
-  'tower2', { gap: 46, prop: 'prop2' },                    // the notice board, standing in the open
 ];
 // the far row: smaller and hazier copies in a different order, so it never mirrors the street in front
 const BACK_ROW = ['back_chapel', 'back_house', 'back_shed', { gap: 20 }, 'back_workshop', 'back_boarding', { gap: 30 },
@@ -106,7 +108,7 @@ function buildRow(layer, row, propLayer) {
   if (propLayer) { LAYOUT[propLayer].items = props; LAYOUT[propLayer].period = x + OVERLAP; }
 }
 
-const BASE = { landmark: 142, back: FLOOR + 3, building: FLOOR + 1, drift: FLOOR, prop: FLOOR + 2, near: H + 6 };
+const BASE = { landmark: 142, back: FLOOR + 3, building: FLOOR + 1, drift: FLOOR, prop: FLOOR + 2, near: H + 2 };
 // light shafts through the gaps (x on the shaft layer); the low sun is on the left, so they slant down to the right
 const SHAFTS = { period: 1600, items: [[80, 26], [420, 18], [700, 34], [1130, 22], [1400, 28]] };
 
@@ -115,7 +117,7 @@ const names = ['sky', 'clouds', 'ridge', 'pitmouth', 'outskirts', 'town',
   'house', 'shed', 'maskshop', 'chapel', 'boarding', 'workshop', 'ruin', 'tower1', 'tower2',
   'back_house', 'back_shed', 'back_maskshop', 'back_chapel', 'back_boarding', 'back_workshop', 'back_ruin',
   'prop1', 'prop2', 'prop3', 'prop4', 'street1', 'street2', 'street3', 'street4', 'street5',
-  'near1', 'near2', 'near3', 'near4', 'frame1', 'frame2', 'frame3', 'frame4'];
+  'near1', 'near2', 'near3', 'near4', 'frame1', 'frame2', 'frame3', 'frame4', 'gardenwall'];
 const sets = { '16bit': {}, raw: {} };
 let loaded = 0;
 for (const s of Object.keys(sets)) for (const n of names) {
@@ -145,8 +147,8 @@ function boosted(im) {
     const cool = Math.max(0, 1 - l / 110) * 0.45;                    // how far a dark pixel leans to blue-violet
     const COOL = [58, 48, 88];
     for (let k = 0; k < 3; k++) {
-      let v = l + (d[i + k] - l) * 0.88;                             // a little less saturated
-      v = ((v - 120) * 1.1 + 120) * 0.88;                            // still crisp, but darker overall
+      let v = l + (d[i + k] - l) * 0.82;                             // less saturated, so the play line stands out
+      v = ((v - 120) * 1.1 + 120) * 0.84;                            // still crisp, but darker overall
       v = v + (COOL[k] - v) * cool;
       d[i + k] = Math.max(0, Math.min(255, v));
     }
@@ -222,7 +224,7 @@ function drawLayer(c, layer) {
       const y = anchor === 'top' ? -2 : BASE[layer] - im.height, X = snap(px + sway);
       if (layer === 'building' || layer === 'prop') shadow(c, X, BASE[layer], im.width);
       let a = 1;
-      if (layer === 'near' && fx) {   // see-through while Kael is behind it (standing and hanging pieces alike)
+      if (layer === 'near' && fx && n !== 'near1') {   // see-through while Kael is behind it (standing and hanging pieces alike)
         const key = n + x, f = FADE[key] ?? 1;
         const gap = Math.max(kL - (X + im.width), X - kR, 0);             // 0 when it is right in front of him
         const behind = y < kB && y + im.height > kT;                       // does it reach down to his height at all?
@@ -483,7 +485,7 @@ function frame() {
     tinted(FAR_HAZE, TINT.town, c => tileStrip(c, set.town, 'town', 92));
     hazeBand(HAZE_BANDS[0], 'town');
     drawDust(DUST[0]);
-    tinted(HAZE, TINT.back, c => drawLayer(c, 'back'));
+    tinted(BACK_HAZE, TINT.back, c => drawLayer(c, 'back'));
     hazeBand(HAZE_BANDS[1], 'back');
     lightShafts();
     tinted(HAZE, TINT.building, c => drawLayer(c, 'building'));
