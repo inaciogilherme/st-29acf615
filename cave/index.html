@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cave look test</title>
+<meta name="robots" content="noindex, nofollow">
+<style>
+  body { margin: 0; background: #070d10; color: #cfe3d8; font: 14px/1.5 "Segoe UI", Arial, sans-serif; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: #8fae9f; }
+  canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; margin: 10px 0; border-radius: 6px; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button { background: #12232a; color: #cfe3d8; border: 1px solid #2f5058; border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button.on { background: #24483f; border-color: #6fae8a; }
+  kbd { background: #12232a; border: 1px solid #2f5058; border-radius: 4px; padding: 0 5px; }
+  h2 { font-size: 15px; font-weight: 600; margin: 18px 0 2px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Cave look test</h1>
+  <p>Run with <kbd>A</kbd>/<kbd>D</kbd> or the arrow keys, jump with <kbd>Space</kbd>. The cyan block stands in for the hero.
+     Native screen 400×224, shown enlarged. Paused work, not on GitHub.</p>
+  <div class="bar">
+    <button id="auto">Auto run</button>
+    <button id="fx" class="on">Movement on</button>
+    <button id="art" class="on">Dark grade (16-bit)</button>
+    <button id="lvl">Brightness: normal</button>
+    <button id="zoom">Zoom ×3</button>
+  </div>
+  <canvas id="c"></canvas>
+  <p id="info"></p>
+</div>
+<script src="pieces.js"></script>
+<script>
+// ---------------------------------------------------------------- setup
+const W = 400, H = 224, FLOOR = 192, SURFACE = FLOOR - 14;   // SURFACE: the lake's water line (knee height, not the waist)
+const CEIL_Y = -26;   // the ceiling rock hangs from here: raised so it frames the top instead of filling it
+const S = 3;   // drawn at 3x inside, so slow layers move a third of a pixel at a time, and blur stays fine
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+cv.width = W * S; cv.height = H * S;
+g.imageSmoothingEnabled = false; g.setTransform(S, 0, 0, S, 0, 0);
+const snap = v => Math.round(v * S) / S;
+const mod = (a, n) => ((a % n) + n) % n;
+const hash = n => mod(Math.sin(n * 12.9898) * 43758.5453, 1);
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+// layer speeds: 0 = still, 1 = moves with Kael. More depths than before: the detail lives in the layering.
+const SPEED = { far: 0.08, bokeh: 0.14, distant: 0.2, shafts: 0.32, backwall: 0.4, columns: 0.42, backplants: 0.5,
+  lake: 0.55, mid: 0.8, rise: 0.9, ceiling: 0.9, ground: 1, canopy: 1.2, near: 1.35, grassfg: 1.45 };
+
+// ---------------------------------------------------------------- the kit, placed by depth
+// Each row: pieces at x on a loop of `period`. Options per piece: f = flipped, sway = how far its tip moves in the
+// wind (native px), s = scale. Row options: tint (pull toward a fog colour), sil (a flat silhouette colour),
+// blur (depth of field, in internal px), anchor 't' (hangs from y) or 'b' (stands on y).
+const ROWS = {
+  // the far bank of the lake, in pieces of different heights, so the shoreline rises and falls (round 8)
+  shore: { layer: 'backwall', y: SURFACE + 1, anchor: 'b', period: 1000, items: [
+    ['shore2', 0], ['shore3', 80], ['shore5', 230], ['shore1', 280], ['shore4', 430], ['shore6', 500],
+    ['shore3', 610, { f: 1 }], ['shore2', 760, { f: 1 }], ['shore1', 850, { f: 1 }]] },
+  // tall things hanging into the middle distance, cutting across the bands
+  hangback: { layer: 'backplants', y: 0, anchor: 't', period: 1150, items: [['vert1', 150, { sway: 0.6 }], ['vert4', 760, { sway: 1 }]] },
+  // the middle distance: dark, rich green foliage and a few tall shapes, between the far bank and the walkway
+  backplants: { layer: 'backplants', y: SURFACE + 8, anchor: 'b', period: 1150, items: [
+    ['fol5', 0, { sway: 0.6 }], ['vert2', 215], ['fol2', 250, { sway: 0.8 }], ['fol3', 420, { sway: 0.6 }], ['vert3', 560],
+    ['fol4', 620, { sway: 0.6 }], ['fol1', 840, { sway: 0.8 }], ['vert5', 960], ['fol2', 1010, { f: 1, sway: 0.8 }]] },
+  // the play layer's backdrop: clusters with calm gaps between them (outcrop grove, shelf fungus, the lamp post and
+  // its mine cart, the colony huts, the old pump, the fern bank)
+  mid: { layer: 'mid', y: FLOOR + 2, anchor: 'b', period: 2600, shade: 0.3, ao: 0.55, hue: -10, sat: 1.15, edge: ['#020a08', 0.75], items: [
+    ['outcrop2', 0], ['bush2', 70, { sway: 1 }], ['leaf1', 120, { sway: 1.2 }],
+    ['lit2', 200], ['gplant1', 290, { sway: 0.6 }],
+    ['outcrop4', 400], ['gplant4', 500], ['bush1', 560, { sway: 1 }], ['grass3', 600, { sway: 1 }],
+    ['bush3', 680, { f: 1, sway: 1 }], ['lit1', 750], ['grass6', 830, { sway: 1 }], ['lit3', 860],
+    ['leaf2', 1000, { sway: 1.2 }], ['plant2', 1050],
+    ['land2', 1150], ['bush4', 1290, { sway: 1 }], ['outcrop1', 1400],
+    ['gplant2', 1500], ['outcrop3', 1580], ['plant1', 1700, { f: 1, sway: 1.2 }], ['grass3', 1760, { f: 1, sway: 1 }],
+    ['lit2', 1900, { f: 1 }], ['gplant4', 1990, { f: 1 }],
+    ['outcrop2', 2100, { f: 1 }], ['bush2', 2190, { f: 1, sway: 1 }], ['leaf6', 2260, { sway: 1 }], ['gplant1', 2350, { f: 1, sway: 0.6 }],
+    ['grass6', 2420, { sway: 1 }], ['bush1', 2480, { f: 1, sway: 1 }]] },
+  // mossy rises just behind the walkway, so its line is not always flat (round 8)
+  rises: { layer: 'rise', y: FLOOR + 1, anchor: 'b', period: 1300, items: [['rise1', 100], ['rise3', 380], ['rise2', 700], ['rise4', 1000]] },
+  // the ceiling, built from separate chunks of rock that overlap, instead of one repeating strip (round 8)
+  ceil: { layer: 'ceiling', y: -2, anchor: 't', period: 760, items: [
+    ['ceilc1', 0], ['ceilc2', 130], ['ceilc4', 210], ['ceilc3', 320], ['ceilc5', 375], ['ceilc1', 400, { f: 1 }],
+    ['ceilc2', 545, { f: 1 }], ['ceilc4', 630, { f: 1 }]] },
+  // hanging from the ceiling: moss curtains, leaf clumps, glowing bulb vines and the old roots, all swaying
+  hang: { layer: 'ceiling', y: 0, anchor: 't', period: 1100, hue: -10, items: [
+    ['moss3', 40, { sway: 1.5 }], ['leaf3', 110, { sway: 1 }], ['gplant3', 150, { sway: 1.5 }], ['moss6', 210, { sway: 1.5 }],
+    ['hang1', 290], ['moss2', 360, { sway: 1.5 }], ['leaf4', 420, { sway: 1 }], ['moss8', 500, { sway: 1.5 }],
+    ['hang4', 570, { sway: 1 }], ['moss5', 650, { sway: 1.5 }], ['moss1', 720, { sway: 1 }], ['gplant3', 790, { f: 1, sway: 1.5 }],
+    ['hang5', 860, { sway: 0.5 }], ['moss7', 950, { sway: 1 }], ['leaf3', 1020, { f: 1, sway: 1 }]] },
+  // small things on the walkway itself
+  ground: { layer: 'ground', y: FLOOR + 1, anchor: 'b', period: 717, items: [
+    ['grass2', 20, { sway: 0.6 }], ['clump1', 70], ['grass8', 130, { sway: 0.5 }], ['glow5', 230], ['grass5', 300, { sway: 0.6 }],
+    ['clump3', 340], ['grass4', 400, { sway: 0.5 }], ['grass7', 430, { sway: 0.5 }], ['quiet2', 470], ['grass1', 540, { sway: 0.5 }],
+    ['clump5', 580], ['grass2', 660, { f: 1, sway: 0.6 }]] },
+  // the top of the screen frame: near, dark, soft, swaying fringes of hanging growth
+  canopy: { layer: 'canopy', y: -4, anchor: 't', s: 1.2, bri: 0.6, period: 1100, items: [
+    ['topfr1', 0, { sway: 2 }], ['topfr4', 120, { sway: 1.5 }], ['topfr2', 330, { sway: 2 }], ['topfr5', 500, { sway: 1.5 }],
+    ['topfr3', 740, { sway: 2 }], ['topfr1', 880, { f: 1, sway: 2 }], ['topfr2', 980, { f: 1, sway: 2 }]] },
+  // in front of Kael: dark, soft, fast
+  near: { layer: 'near', y: H + 4, anchor: 'b', sil: '#020806', period: 1500, items: [
+    ['nearfg1', 40, { sway: 3 }], ['nearfg3', 620, { sway: 3 }], ['nearfg2', 1000, { sway: 1 }],
+    ['nearfg1', 1210, { f: 1, sway: 3 }]] },   // crisp black silhouettes, some tall, to cut across the horizontal bands
+  // the bottom of the screen frame: dark grass and fern fringes right in front of the camera
+  botframe: { layer: 'grassfg', y: H + 4, anchor: 'b', sil: '#020806', s: 2, period: 1400, items: [
+    ['botfr2', 0, { sway: 2 }], ['botfr5', 180, { sway: 2 }], ['botfr1', 420, { sway: 2 }], ['botfr4', 560, { sway: 2 }],
+    ['botfr3', 820, { sway: 2 }], ['botfr2', 1000, { f: 1, sway: 2 }], ['botfr1', 1200, { f: 1, sway: 2 }]] },
+};
+// waterfalls on the lake (x on the lake layer); light shafts slanting down to the right; upright mist columns
+const FALLS = { period: 1500, items: [180, 640, 1110] };
+const SHAFTS = { period: 900, items: [[60, 30], [250, 16], [430, 44], [700, 22]] };
+const COLUMNS = { period: 1000, items: [[120, 46], [610, 30]] };
+// lights: where on a piece its glowing part is ([x, y] as fractions of the piece, radius, colour, strength)
+const GLOWS = {
+  lit1: [[0.48, 0.15, 34, '255,186,104', 0.22], [0.48, 0.15, 8, '255,214,150', 0.5], [0.48, 0.15, 3, '255,244,214', 0.85]],   // the lamp post
+  lit2: [[0.70, 0.45, 18, '255,180,100', 0.16], [0.70, 0.45, 4, '255,230,180', 0.4]],     // the hut's window
+  lit3: [[0.74, 0.35, 12, '255,180,100', 0.2], [0.74, 0.35, 3, '255,236,200', 0.75]],     // the cart's lantern
+  land1: [[0.5, 0.09, 34, '255,186,104', 0.22], [0.5, 0.09, 8, '255,214,150', 0.5], [0.5, 0.09, 3, '255,244,214', 0.85]],   // the lamp post: the focal light
+  land3: [[0.07, 0.45, 16, '255,180,100', 0.2], [0.07, 0.45, 3, '255,236,200', 0.75]],      // the lantern on the mine cart
+  plant2: [[0.5, 0.25, 22, '200,230,160', 0.1]],                                          // pale fungus caps
+  hang4: [[0.52, 0.6, 7, '210,240,150', 0.3], [0.66, 0.66, 6, '210,240,150', 0.3], [0.6, 0.74, 5, '210,240,150', 0.3]],   // bulbs in the moss
+  clump3: [[0.5, 0.5, 12, '210,240,150', 0.2]],                                            // small pale fungus
+  glow2: [[0.45, 0.1, 6, '225,250,170', 0.35], [0.62, 0.22, 5, '225,250,170', 0.3]],        // bulb fern
+  glow3: [[0.35, 0.3, 5, '225,250,170', 0.3], [0.55, 0.55, 5, '225,250,170', 0.3], [0.4, 0.75, 5, '225,250,170', 0.3], [0.5, 0.93, 6, '225,250,170', 0.35]],   // hanging bulb vine
+  glow4: [[0.5, 0.35, 12, '200,240,150', 0.14]],                                           // shelf fungus
+  glow1: [[0.5, 0.3, 18, '180,235,140', 0.08]],                                            // glowing moss on the rock
+  glow5: [[0.3, 0.4, 10, '200,245,150', 0.12], [0.7, 0.4, 10, '200,245,150', 0.12]],      // creeping glow moss
+};
+
+for (const n of ['gplant1', 'gplant2', 'gplant3', 'gplant4'])   // glowing bulbs: where the converter found them in the art
+  GLOWS[n] = (GLOWSPOTS[n] || []).filter(sp => sp[2] >= 3).map(([fx_, fy, k]) => [fx_, fy, 4 + Math.min(k, 15) * 0.3, '200,240,130', 0.22]);
+const names = ['far', 'lake', 'ceiling', 'fallanim', 'splashanim', 'farcave', 'walk1', 'walk2', 'walk3', 'walk4', 'walk5',
+  ...new Set(Object.values(ROWS).flatMap(r => r.items.map(i => i[0])))];
+const sets = { '16bit': {}, raw: {} };
+let loaded = 0, ready = false;
+for (const s of Object.keys(sets)) for (const n of names) {
+  const im = new Image(); im.onload = () => { if (++loaded === names.length * 2) { findTips(); makeClusters(); ready = true; } };
+  im.src = s + '/' + n + '.png'; sets[s][n] = im;
+}
+// ---------------------------------------------------------------- state
+let t = 0, kx = 0, vel = 0, facing = 1, camX = 0, look = 0, zoom = 3;
+let ky = 0, vy = 0, crouch = 0, land = 0, onGround = true, runPhase = 0;
+let auto = false, fx = true, art = '16bit', level = 1, wind = 0, gust = 0;
+const keys = { left: false, right: false };
+const ACC = 0.09, FRICTION = 0.16, MAXV = 1.6, GRAV = 0.22, JUMP_V = 4.3;
+const LOOK_AHEAD = 40, LOOK_EASE = 0.02, CAM_EASE = 0.08;
+const sx = (x, layer, period) => mod(x - camX * SPEED[layer], period) - 100;   // a world x on a looping layer -> screen
+
+// ---------------------------------------------------------------- piece variants (made once, then reused)
+// A variant is a piece drawn at the 3x inside size: flipped, scaled, tinted toward fog, turned into a flat
+// silhouette and/or blurred. Blur on the far and near layers, sharp in the middle: depth of field.
+const VAR = {};
+function variant(n, o) {
+  const key = [art, n, o.f, o.s, o.tint, o.sil, o.blur, o.shade, o.ao, o.rim, o.bri, o.hue, o.sat, o.edge].join('|');
+  if (VAR[key]) return VAR[key];
+  const im = sets[art][n], k = o.s || 1, w = Math.round(im.width * k), h = Math.round(im.height * k);
+  const pad = Math.ceil((o.blur || 0) * 2.5), c = document.createElement('canvas');
+  c.width = w * S + pad * 2; c.height = h * S + pad * 2;
+  const x = c.getContext('2d'); x.imageSmoothingEnabled = false;
+  const filt = [o.blur && `blur(${o.blur}px)`, o.bri && `brightness(${o.bri})`, o.sat && `saturate(${o.sat})`, o.hue && `hue-rotate(${o.hue}deg)`].filter(Boolean);
+  if (filt.length) x.filter = filt.join(' ');
+  if (o.f) { x.translate(c.width, 0); x.scale(-1, 1); }
+  x.drawImage(im, pad, pad, w * S, h * S);
+  x.setTransform(1, 0, 0, 1, 0, 0); x.filter = 'none'; x.globalCompositeOperation = 'source-atop';
+  if (o.tint) { x.globalAlpha = o.tint[1]; x.fillStyle = `rgb(${o.tint[0]})`; x.fillRect(0, 0, c.width, c.height); }
+  if (o.sil) { x.globalAlpha = 1; x.fillStyle = o.sil; x.fillRect(0, 0, c.width, c.height); }
+  if (o.shade) { x.globalAlpha = o.shade; x.fillStyle = '#01070a'; x.fillRect(0, 0, c.width, c.height); }   // darker than the haze behind
+  if (o.ao) {   // a soft dark band at the base, so a piece sits on the ground instead of floating
+    const gr = x.createLinearGradient(0, c.height, 0, c.height * 0.55);
+    gr.addColorStop(0, `rgba(1,6,8,${o.ao})`); gr.addColorStop(1, 'rgba(1,6,8,0)');
+    x.globalAlpha = 1; x.fillStyle = gr; x.fillRect(0, 0, c.width, c.height);
+  }
+  if (o.rim && !o.sil) {   // a thin lit edge on the side facing the light: [colour, strength, dx, dy] (dx, dy point away from the light)
+    const [rgb, a, dx, dy] = o.rim, r = document.createElement('canvas'); r.width = c.width; r.height = c.height;
+    const rx = r.getContext('2d'); rx.drawImage(c, 0, 0);
+    rx.globalCompositeOperation = 'source-in'; rx.fillStyle = `rgb(${rgb})`; rx.fillRect(0, 0, r.width, r.height);
+    rx.globalCompositeOperation = 'destination-out'; rx.drawImage(c, dx * S, dy * S);
+    x.globalCompositeOperation = 'source-over'; x.globalAlpha = a; x.drawImage(r, 0, 0);
+  }
+  if (o.edge && !o.sil) {   // a thin dark contour all round: the cut-out edge reads as drawn, not as a pale sticker fringe
+    const e = document.createElement('canvas'); e.width = c.width; e.height = c.height;
+    const ex = e.getContext('2d'); ex.drawImage(c, 0, 0); ex.globalCompositeOperation = 'destination-in';
+    for (const [dx, dy] of [[S, 0], [-S, 0], [0, S], [0, -S]]) ex.drawImage(c, dx, dy);   // the piece shrunk by one pixel
+    const r = document.createElement('canvas'); r.width = c.width; r.height = c.height;
+    const rx = r.getContext('2d'); rx.drawImage(c, 0, 0);
+    rx.globalCompositeOperation = 'source-in'; rx.fillStyle = o.edge[0]; rx.fillRect(0, 0, r.width, r.height);
+    rx.globalCompositeOperation = 'destination-out'; rx.drawImage(e, 0, 0);
+    x.globalCompositeOperation = 'source-over'; x.globalAlpha = o.edge[1]; x.drawImage(r, 0, 0);
+  }
+  x.globalAlpha = 1;
+  return (VAR[key] = { c, w, h, pad: pad / S });
+}
+
+// wind: a slow steady breathing plus a gust now and then, which every swaying thing feels
+function updateWind() {
+  const cycle = mod(t, 900) / 900;
+  gust = cycle > 0.7 ? Math.sin((cycle - 0.7) / 0.3 * Math.PI) : 0;
+  wind = Math.sin(t / 70) * 0.6 + gust * 1.8;
+}
+// draw a variant; if it sways, it is drawn one row at a time, each row shifted a little more toward its free end
+function drawV(v, x, y, anchor, sway, phase) {
+  const top = y - (anchor === 't' ? 0 : v.h) - v.pad, left = x - v.pad;
+  if (!sway || !fx) { g.drawImage(v.c, snap(left), snap(top), v.c.width / S, v.c.height / S); return; }
+  const rows = Math.ceil(v.c.height / S), lean = (Math.sin(t / 55 + phase) * 0.5 + wind) * sway;
+  for (let r = 0; r < rows; r++) {
+    const free = anchor === 't' ? r / rows : 1 - r / rows;
+    g.drawImage(v.c, 0, r * S, v.c.width, S, snap(left + lean * free * free), top + r, v.c.width / S, 1);
+  }
+}
+function drawRow(name) {
+  const row = ROWS[name];
+  row.items.forEach(([n, x0, o = {}], i) => {
+    const v = variant(n, { ...o, tint: row.tint, sil: row.sil, blur: row.blur, s: o.s || row.s, shade: row.shade, ao: row.ao, rim: row.rim,
+      bri: row.bri, hue: row.hue, sat: row.sat, edge: row.edge });
+    const px = sx(x0, row.layer, row.period);
+    for (const x of [px, px + row.period]) {
+      if (x > W + 20 || x + v.w < -20) continue;
+      drawV(v, x, row.y, row.anchor, o.sway, i * 1.7 + x0);
+      if (fx && !row.sil && !row.tint && GLOWS[n]) for (const [fx_, fy, r, rgb, a] of GLOWS[n]) {
+        const top = row.anchor === 't' ? row.y : row.y - v.h;
+        glowQueue.push([x + (o.f ? 1 - fx_ : fx_) * v.w, top + fy * v.h, r, rgb, a]);
+        if (r >= 16 && name === 'mid') poolQueue.push([x + (o.f ? 1 - fx_ : fx_) * v.w, r, rgb, a]);
+      }
+    }
+  });
+}
+function tileStrip(im, layer, y) {
+  const w = im.width;
+  for (let x = -mod(camX * SPEED[layer], w); x < W; x += w) g.drawImage(im, snap(x), y);
+}
+function tileStripV(n, layer, y, o = {}) {
+  const v = variant(n, o), vm = o.mirror ? variant(n, { ...o, f: 1 }) : v, off = camX * SPEED[layer];
+  for (let x = -mod(off, v.w), i = Math.floor(off / v.w); x < W; x += v.w, i++) {
+    const u = o.mirror && mod(i, 2) ? vm : v;
+    g.drawImage(u.c, snap(x - u.pad), snap(y - u.pad), u.c.width / S, u.c.height / S);
+  }
+}
+
+// ---------------------------------------------------------------- light
+const glowQueue = [], poolQueue = [];
+function light(x, y, r, rgb, a) {
+  const gr = g.createRadialGradient(x, y, 0, x, y, r);
+  gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(1, `rgba(${rgb},0)`);
+  g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+}
+function flushGlows() {
+  g.save(); g.globalCompositeOperation = 'lighter';
+  const pulse = fx ? 0.85 + 0.15 * Math.sin(t / 30) : 1;
+  for (const [x, y, r, rgb, a] of glowQueue) {
+    light(x, y, r, rgb, (a * pulse).toFixed(3));
+    if (r >= 16) light(x, y, r * 2, rgb, (a * 0.3 * pulse).toFixed(3));   // a faint wide wash, so the light touches what is near it
+    if (r < 10) { g.fillStyle = `rgba(230,255,180,${(0.8 * pulse).toFixed(2)})`; g.fillRect(snap(x), snap(y), 1, 1); }   // a small light's bright core
+  }
+  g.restore();
+  glowQueue.length = 0;
+}
+// light from the lamps falling on the walkway: a flat pool on the path and a glow on its front edge
+function pools() {
+  g.save(); g.globalCompositeOperation = 'lighter';
+  for (const [x, r, rgb, a] of poolQueue) {
+    g.save(); g.translate(x, FLOOR - 1); g.scale(1, 0.16);
+    light(0, 0, r * 1.5, rgb, (a * 1.7).toFixed(3)); g.restore();
+    light(x, FLOOR + 3, r * 0.9, rgb, (a * 0.45).toFixed(3));
+  }
+  g.restore();
+  poolQueue.length = 0;
+}
+function background() {
+  const bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#010405'); bg.addColorStop(0.45, '#0a2622'); bg.addColorStop(1, '#020706');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+}
+function mist(y0, y1, rgb, a) {
+  const m = g.createLinearGradient(0, y0, 0, y1);
+  m.addColorStop(0, `rgba(${rgb},0)`); m.addColorStop(0.6, `rgba(${rgb},${a})`); m.addColorStop(1, `rgba(${rgb},0)`);
+  g.fillStyle = m; g.fillRect(0, y0, W, y1 - y0);
+}
+// soft round lights far away, like lamps or glowing plants seen out of focus
+const BOKEH = Array.from({ length: 26 }, (_, i) => [hash(i * 4.1) * 1000, 80 + hash(i * 9.3) * 75, 1.5 + hash(i * 2.7) * 2.5]);
+function bokeh() {
+  g.save(); g.globalCompositeOperation = 'lighter';
+  BOKEH.forEach(([x, y, r], i) => {
+    const px = mod(x - camX * SPEED.bokeh, 1000) - 50;
+    if (px < -10 || px > W + 10) return;
+    const a = 0.10 + 0.08 * Math.sin(t / 90 + i * 2.2);
+    light(px, y + Math.sin(t / 200 + i) * 2, r * 2.2, i % 4 ? '120,200,180' : '170,215,160', a.toFixed(3));
+  });
+  g.restore();
+}
+// Light beams, as Greenpath does them: a bright glow where light pours in at the top, then a bundle of thin, very
+// soft rays of different widths and strengths that fade on the way down, with specks drifting inside them.
+// Each beam is painted once into a soft (blurred) picture; two of them cross-fade so the rays flicker.
+const BEAMS = { period: 1100, items: [[90, 36, 0.12], [460, 56, 0.08], [800, 26, 0.15]] };   // x, width, lean per px down
+const BEAM_SPR = {};
+function beamSprite(i, seed) {
+  const key = i + '|' + seed;
+  if (BEAM_SPR[key]) return BEAM_SPR[key];
+  const [, w, lean] = BEAMS.items[i], pad = 24, cw = w + lean * FLOOR + pad * 2;
+  const raw = document.createElement('canvas'); raw.width = cw * S; raw.height = FLOOR * S;
+  const r = raw.getContext('2d'); r.scale(S, S);
+  const ray = (x0, rw, a) => {
+    const gr = r.createLinearGradient(0, 0, 0, FLOOR);
+    gr.addColorStop(0, `rgba(185,235,220,${a})`); gr.addColorStop(0.45, `rgba(150,215,205,${a * 0.45})`); gr.addColorStop(1, 'rgba(150,215,205,0)');
+    r.fillStyle = gr; r.beginPath();
+    r.moveTo(pad + x0, 0); r.lineTo(pad + x0 + rw, 0);
+    r.lineTo(pad + x0 + rw * 1.5 + lean * FLOOR, FLOOR); r.lineTo(pad + x0 + lean * FLOOR, FLOOR); r.closePath(); r.fill();
+  };
+  ray(0, w, 0.10);
+  for (let k = 0; k < 7; k++) {
+    const h1 = hash(i * 31 + k * 7 + seed * 101), h2 = hash(i * 17 + k * 13 + seed * 53);
+    ray(h1 * w * 0.85, 1.5 + h2 * w * 0.22, 0.09 + hash(k * 5 + seed * 9 + i) * 0.2);
+  }
+  const c = document.createElement('canvas'); c.width = raw.width; c.height = raw.height;
+  const x = c.getContext('2d'); x.filter = 'blur(7px)'; x.drawImage(raw, 0, 0);
+  return (BEAM_SPR[key] = { c, pad });
+}
+function beams() {
+  g.save(); g.globalCompositeOperation = 'lighter';
+  BEAMS.items.forEach(([x0, w], i) => {
+    const x = sx(x0, 'shafts', BEAMS.period);
+    if (x > W + 40 || x < -w - 80) return;
+    for (const seed of [0, 1]) {
+      const s = beamSprite(i, seed);
+      g.globalAlpha = 0.6 + 0.4 * Math.sin(t / (seed ? 97 : 131) + i * 2.3 + seed);
+      g.drawImage(s.c, x - s.pad, 0, s.c.width / S, s.c.height / S);
+    }
+  });
+  g.restore();
+}
+function beamSources() {
+  if (!fx) return;
+  g.save(); g.globalCompositeOperation = 'lighter';
+  BEAMS.items.forEach(([x0, w], i) => {
+    const x = sx(x0, 'shafts', BEAMS.period) + w / 2, a = 0.85 + 0.15 * Math.sin(t / 80 + i);
+    if (x > W + 60 || x < -60) return;
+    light(x, 6, w * 1.1, '150,220,210', (0.32 * a).toFixed(3));
+    light(x, 3, w * 0.45, '225,255,245', (0.55 * a).toFixed(3));
+  });
+  g.restore();
+}
+const MOTES = Array.from({ length: 90 }, (_, k) => [k % 3, hash(k * 2.3), hash(k * 4.7), 0.3 + hash(k * 8.1) * 0.7]);
+function beamMotes() {
+  if (!fx) return;
+  g.save(); g.globalCompositeOperation = 'lighter';
+  for (const [i, u, v, sp] of MOTES) {
+    const [x0, w, lean] = BEAMS.items[i], bx = sx(x0, 'shafts', BEAMS.period);
+    if (bx > W + 40 || bx < -w - 80) continue;
+    const y = mod(v * FLOOR + t * 0.06 * sp, FLOOR), x = bx + u * w + lean * y + Math.sin(t / 50 + v * 20) * 2;
+    const a = (1 - y / FLOOR) * 0.8 + 0.1;
+    light(x, y, 2, '200,245,230', (a * 0.18).toFixed(3));
+    g.fillStyle = `rgba(225,255,240,${a.toFixed(2)})`; g.fillRect(snap(x), snap(y), 1 / S * 2, 1 / S * 2);
+  }
+  g.restore();
+}
+// upright columns of glowing mist behind the play area: the brightest part of the screen sits behind Kael's path
+function mistColumns() {
+  g.save(); g.globalCompositeOperation = 'lighter';
+  COLUMNS.items.forEach(([x0, w], i) => {
+    const x = sx(x0, 'columns', COLUMNS.period);
+    if (x > W + w || x < -w * 2) return;
+    const a = 0.16 + 0.04 * Math.sin(t / 160 + i * 3);
+    const gr = g.createLinearGradient(x - w, 0, x + w, 0);
+    gr.addColorStop(0, 'rgba(110,200,185,0)'); gr.addColorStop(0.5, `rgba(110,200,185,${a.toFixed(3)})`); gr.addColorStop(1, 'rgba(110,200,185,0)');
+    g.fillStyle = gr; g.fillRect(x - w, 0, w * 2, SURFACE + 4);
+  });
+  g.restore();
+}
+
+// ---------------------------------------------------------------- water: falls, foam, mist, ripples, drips
+const foam = [], sparks = [], drips = [];
+// the waterfall is 4 painted frames (16 x 128 each), played in a loop and tiled down to the lake; the splash is
+// 4 frames too (73 x 23), standing on the water line. A faint copy of the next frame added on top blends the steps.
+const FALL_W = 16, FALL_H = 128, SPLASH_W = 73, SPLASH_H = 23, SPLASH_BASE = 19;
+function waterfalls(set) {
+  const band = set.fallanim, f = fx ? Math.floor(t / 7) % 4 : 0, nf = (f + 1) % 4;
+  FALLS.items.forEach((x0, k) => {
+    const cx = sx(x0, 'lake', FALLS.period);
+    if (cx > W + 60 || cx < -60) return;
+    const bx = snap(cx - FALL_W / 2);
+    const s1 = fx ? mod(t * 1.1, FALL_H) : 0;
+    for (let y = -FALL_H + s1; y < SURFACE + 2; y += FALL_H) {
+      const h = Math.min(FALL_H, SURFACE + 2 - y);
+      g.drawImage(band, f * FALL_W, 0, FALL_W, h, bx, Math.round(y), FALL_W, h);
+      if (fx) { g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.18;
+        g.drawImage(band, nf * FALL_W, 0, FALL_W, h, bx, Math.round(y), FALL_W, h); g.restore(); }
+    }
+    if (!fx) return;
+    if (t % 2 === 0) foam.push({ k, dx: rnd(-FALL_W / 2, FALL_W / 2), y: SURFACE, vx: rnd(-0.7, 0.7), vy: rnd(-1.5, -0.4), life: rnd(25, 50), age: 0 });
+  });
+}
+function splashes(set) {
+  const im = set.splashanim, f = fx ? Math.floor(t / 6) % 4 : 0;
+  FALLS.items.forEach(x0 => {
+    const cx = sx(x0, 'lake', FALLS.period);
+    if (cx > W + 60 || cx < -60) return;
+    g.drawImage(im, f * SPLASH_W, 0, SPLASH_W, SPLASH_H, snap(cx - SPLASH_W / 2), Math.round(SURFACE - SPLASH_BASE), SPLASH_W, SPLASH_H);
+  });
+}
+function foamAndMist() {
+  g.save(); g.globalCompositeOperation = 'lighter';
+  FALLS.items.forEach((x0, k) => {   // a cloud of mist rising off the splash
+    const cx = sx(x0, 'lake', FALLS.period);
+    if (cx > W + 60 || cx < -60) return;
+    light(cx, SURFACE, 18, '160,245,205', 0.14);
+    for (let i = 0; i < 4; i++) light(cx + Math.sin(t / 40 + i * 1.6) * 8, SURFACE - 4 - i * 4 + Math.sin(t / 30 + i) * 2, 14 + i * 3, '130,205,185', 0.12);
+  });
+  for (let i = foam.length - 1; i >= 0 && fx; i--) {
+    const p = foam[i];
+    p.age++; p.vy += 0.07; p.dx += p.vx; p.y += p.vy;
+    if (p.age > p.life || p.y > SURFACE + 2) { foam.splice(i, 1); continue; }
+    const x = sx(FALLS.items[p.k], 'lake', FALLS.period) + p.dx;
+    g.fillStyle = `rgba(190,235,215,${(0.7 * (1 - p.age / p.life)).toFixed(2)})`;
+    g.fillRect(snap(x), snap(p.y), 1, 1);
+  }
+  g.restore();
+}
+function drawSparks() {
+  if (!fx) return;
+  g.save(); g.globalCompositeOperation = 'lighter';
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const p = sparks[i]; p.age++; p.vy += 0.08; p.wx += p.vx; p.y += p.vy;
+    if (p.age > p.life || p.y > SURFACE + 1) { sparks.splice(i, 1); continue; }
+    g.fillStyle = `rgba(200,255,225,${(0.8 * (1 - p.age / p.life)).toFixed(2)})`;
+    g.fillRect(snap(p.wx - camX * SPEED[p.layer]), snap(p.y), 1 / S * 2, 1 / S * 2);
+  }
+  g.restore();
+}
+// The water, as Greenpath's lake does it: it glows from inside, under a thin, almost white surface line that waves
+// gently, with small bubbles riding the line and specks rising. Seen from the side, so no rings.
+const surfaceY = wx => SURFACE + Math.sin(wx * 0.09 + t * 0.06) * 0.45 + Math.sin(wx * 0.023 - t * 0.035) * 0.55;
+const BUBBLES = Array.from({ length: 22 }, (_, i) => [hash(i * 3.7) * 600 + (hash(i * 1.3) - 0.5) * 40, hash(i * 6.1) * 6.28, 0.6 + hash(i * 9.2) * 0.9]);
+const RISERS = Array.from({ length: 40 }, (_, i) => [hash(i * 2.9) * 600, hash(i * 7.3), 0.3 + hash(i * 1.1) * 0.7]);
+function lake(set) {
+  tileStripV('lake', 'lake', SURFACE, { mirror: 1 });
+  const off = camX * SPEED.lake;
+  g.save(); g.globalCompositeOperation = 'lighter';
+  const body = g.createLinearGradient(0, SURFACE, 0, SURFACE + 36);
+  body.addColorStop(0, 'rgba(70,195,110,0.3)'); body.addColorStop(0.3, 'rgba(50,155,100,0.16)'); body.addColorStop(1, 'rgba(40,120,90,0)');
+  g.fillStyle = body; g.fillRect(0, SURFACE, W, 36);
+  const above = g.createLinearGradient(0, SURFACE - 10, 0, SURFACE);
+  above.addColorStop(0, 'rgba(90,215,130,0)'); above.addColorStop(1, 'rgba(90,215,130,0.2)');
+  g.fillStyle = above; g.fillRect(0, SURFACE - 10, W, 10);
+  for (const [wx0, ph, sp] of fx ? RISERS : []) {
+    const x = mod(wx0 - off + Math.sin(t / 60 + ph * 9) * 2, 600) - 100, f = mod(ph + t * 0.003 * sp, 1);
+    if (x < -2 || x > W + 2) continue;
+    g.fillStyle = `rgba(170,250,200,${(f * 0.6).toFixed(2)})`; g.fillRect(snap(x), snap(SURFACE + 2 + (1 - f) * 26), 1 / S * 2, 1 / S * 2);
+  }
+  g.lineWidth = 1.4; g.strokeStyle = 'rgba(110,220,150,0.12)';
+  g.beginPath(); for (let x = 0; x <= W; x += 2) { const y = surfaceY(x + off); x ? g.lineTo(x, y) : g.moveTo(x, y); } g.stroke();
+  for (let x = 0; x < W; x++) {   // the bright line comes and goes along its length, catching the light in stretches
+    const wx = x + off, k = 0.5 + 0.5 * Math.sin(wx * 0.031 + t * 0.012) * Math.sin(wx * 0.077 - t * 0.02 + 1.3);
+    if (k < 0.25) continue;
+    g.fillStyle = `rgba(185,240,185,${(0.4 * k).toFixed(2)})`; g.fillRect(x, snap(surfaceY(wx) - 0.25), 1, 1 / S * 1.5);
+  }
+  for (const [wx0, ph, r] of fx ? BUBBLES : []) {   // small specks of foam riding the surface, not rings
+    const x = mod(wx0 - off + t * 0.04, 600) - 100, life = Math.sin(t / 70 + ph);
+    if (life < 0.35 || x < -3 || x > W + 3) continue;
+    g.fillStyle = `rgba(210,250,215,${(0.55 * life).toFixed(2)})`;
+    g.fillRect(snap(x), snap(surfaceY(x + off) - 1), r > 1.1 ? 2 / S * 2 : 1 / S * 2, 1 / S * 2);
+  }
+  g.restore();
+}
+// drips: the stalactite tips are found in the ceiling picture itself; now and then one lets go a drop
+let TIPS = [];
+function findTips() {   // the lowest point of each ceiling chunk: [x in the row, y of the tip]
+  const row = ROWS.ceil;
+  TIPS = row.items.map(([n, x0, o = {}]) => {
+    const im = sets['16bit'][n], c = document.createElement('canvas'); c.width = im.width; c.height = im.height;
+    const x = c.getContext('2d'); x.drawImage(im, 0, 0);
+    const d = x.getImageData(0, 0, im.width, im.height).data;
+    let bx = 0, by = 0;
+    for (let i = 0; i < im.width; i++) for (let j = im.height - 1; j > by; j--) if (d[(j * im.width + i) * 4 + 3]) { by = j; bx = i; break; }
+    return [x0 + (o.f ? im.width - 1 - bx : bx), row.y + by];
+  });
+}
+function updateDrips() {
+  if (!fx || !TIPS.length) return;
+  if (t % 23 === 0) { const [i, b] = TIPS[Math.floor(Math.random() * TIPS.length)]; drips.push({ i, y: b + 1, vy: 0 }); }
+  const P = ROWS.ceil.period;
+  g.fillStyle = 'rgba(170,225,205,0.8)';
+  for (let k = drips.length - 1; k >= 0; k--) {
+    const d = drips[k]; d.vy += 0.12; d.y += d.vy;
+    const land = d.y > SURFACE + 1;
+    for (const x of [sx(d.i, 'ceiling', P), sx(d.i, 'ceiling', P) + P]) {
+      if (x < -2 || x > W + 2) continue;
+      if (land) for (let n = 0; n < 5; n++) sparks.push({ layer: 'ceiling', wx: x + camX * SPEED.ceiling, y: SURFACE, vx: rnd(-0.35, 0.35), vy: rnd(-1.3, -0.5), life: rnd(14, 26), age: 0 });
+      else g.fillRect(snap(x), snap(d.y), 1, d.vy > 2 ? 2 : 1);
+    }
+    if (land) drips.splice(k, 1);
+  }
+}
+
+// ---------------------------------------------------------------- small life
+const swarm = (cx, cy, n, wx, wy, seed) => Array.from({ length: n }, (_, i) => [cx + (hash(seed * 31 + i * 3) - 0.5) * wx, cy + (hash(seed * 17 + i * 5) - 0.5) * wy]);
+const FLIES = [
+  { d: 0, speed: 0.45, period: 1400, pts: Array.from({ length: 7 }, (_, c) => swarm(hash(c * 7.1) * 1400, 55 + hash(c * 13.7) * 80, 4 + Math.floor(hash(c * 2.2) * 4), 26, 18, c)).flat() },
+  { d: 1, speed: SPEED.mid, period: ROWS.mid.period, pts: ROWS.mid.items.filter(([n]) => /^gplant|lit|plant2|bush3/.test(n)).map(([n, x0], c) => {
+      const [w, h] = PIECES[n] || [32, 32];
+      return swarm(x0 + w / 2, FLOOR - h * 0.7 - 6, 4 + Math.floor(hash(c * 3.9) * 4), 30, 20, c + 50); }).flat() },
+  { d: 2, speed: 1.25, period: 1400, pts: Array.from({ length: 3 }, (_, c) => swarm(hash(c * 5.3 + 9) * 1400, 60 + hash(c * 3.1) * 80, 3 + c, 30, 20, c + 90)).flat() },
+];
+function fireflies(f) {
+  g.save(); g.globalCompositeOperation = 'lighter';
+  f.pts.forEach(([x, y], i) => {
+    const px = mod(x - camX * f.speed + Math.sin(t / 90 + i) * 12 + gust * 10, f.period) - 100;
+    if (px < -4 || px > W + 4) return;
+    const py = y + Math.sin(t / 70 + i * 2.3) * 6;
+    const on = Math.max(0, Math.sin(t / (40 + (i % 5) * 11) + i * 1.9));
+    if (on < 0.05) return;
+    const r = [0.67, 1, 1.67][f.d] * (0.85 + hash(i * 3.3) * 0.5);   // a bright core with a soft halo, bigger when nearer
+    light(px, py, r * 3.2, i % 5 ? '190,240,110' : '150,235,200', (0.24 * on).toFixed(3));
+    g.fillStyle = `rgba(245,255,205,${(0.95 * on).toFixed(3)})`;
+    g.fillRect(snap(px - r / 2), snap(py - r / 2), r, r);
+  });
+  g.restore();
+}
+// glowing clusters on the plants and rocks of the play layer: little groups of bright bulbs, never a lone dot
+let CLUSTERS = [];
+function makeClusters() {
+  const row = ROWS.mid;
+  CLUSTERS = row.items.filter(([n]) => /^plant|cprop5|rock|bush|outcrop/.test(n)).map(([n, x0], k) => {
+    const im = sets['16bit'][n], cx = x0 + im.width * (0.2 + hash(k * 3.1) * 0.6), cy = row.y - im.height * (0.15 + hash(k * 5.3) * 0.5);
+    return Array.from({ length: 3 + Math.floor(hash(k * 7.7) * 6) }, (_, j) => [cx + (hash(k * 11 + j) - 0.5) * 12, cy + (hash(k * 13 + j * 3) - 0.5) * 8, k * 9 + j]);
+  });
+}
+function clusters() {
+  g.save(); g.globalCompositeOperation = 'lighter';
+  for (const cl of CLUSTERS) for (const [x0, y, s] of cl) {
+    const x = sx(x0, 'mid', ROWS.mid.period);
+    if (x < -10 || x > W + 10) continue;
+    const a = 0.65 + 0.35 * Math.sin(t / 45 + s);
+    light(x, y, 4, '190,240,120', (0.16 * a).toFixed(3));
+    g.fillStyle = `rgba(235,255,200,${a.toFixed(2)})`; g.fillRect(snap(x), snap(y), 1 / S * 2, 1 / S * 2);
+  }
+  g.restore();
+}
+// moths circling the lamp post: the focal light has life around it
+function moths() {
+  if (!fx) return;
+  const row = ROWS.mid, lamp = row.items.find(i => i[0] === 'lit1'), v = variant('lit1', {});
+  for (const x of [sx(lamp[1], 'mid', row.period), sx(lamp[1], 'mid', row.period) + row.period]) {
+    if (x > W + 30 || x < -40) continue;
+    const lx = x + v.w * 0.48, ly = row.y - v.h + v.h * 0.15;
+    for (let i = 0; i < 4; i++) {
+      const a = t / (22 + i * 7) + i * 1.7, r = 5 + i * 2 + Math.sin(t / 13 + i) * 2;
+      g.fillStyle = 'rgba(255,222,170,0.85)';
+      g.fillRect(snap(lx + Math.cos(a) * r), snap(ly + Math.sin(a * 1.3) * r * 0.7), 1, 1);
+    }
+  }
+}
+const SPORES = Array.from({ length: 50 }, (_, i) => [hash(i * 3.1) * 700, hash(i * 5.7) * 200]);
+let sporeDrift = 0;
+function spores() {
+  if (!fx) return;
+  sporeDrift += gust * 0.5;
+  SPORES.forEach(([x, y], i) => {
+    const px = mod(x - camX * 0.6 + Math.sin(t / 60 + i) * 4 + sporeDrift, 700) - 50;
+    const py = mod(y + t * (0.08 + (i % 4) * 0.03), FLOOR);
+    if (px < 0 || px > W) return;
+    g.fillStyle = `rgba(170,215,190,${(0.25 + 0.2 * (i % 3)).toFixed(2)})`;
+    g.fillRect(snap(px), snap(py), 1, 1);
+  });
+}
+
+// ---------------------------------------------------------------- the ground: walkway, grass that bends, glowing moss
+// grass blades grow in clumps along the walkway's top edge; they sway, and bend away from Kael as he passes
+const GRASS = [];
+for (let c = 0; c < 26; c++) {
+  const cx = hash(c * 3.3) * 717, n = 3 + Math.floor(hash(c * 5.1) * 7);
+  for (let i = 0; i < n; i++) GRASS.push([cx + (hash(c * 11 + i) - 0.5) * 12, 2 + hash(c * 7 + i * 3) * 5, hash(c + i * 1.9)]);
+}
+const MOSSLIGHT = Array.from({ length: 16 }, (_, c) => swarm(hash(c * 6.6) * 717, FLOOR + 2, 3 + Math.floor(hash(c * 4.4) * 4), 16, 7, c + 200)).flat().map(([x, y]) => [x, Math.round(y)]);
+function grass() {
+  const kxs = W / 2 + kx - camX, s = camX;
+  for (const [x0, h, shade] of GRASS) {
+    const x = mod(x0 - s, 717) - 20;
+    if (x < -8 || x > W + 8) continue;
+    let lean = fx ? (Math.sin(t / 40 + x0 * 0.3) * 0.6 + wind) * 0.8 : 0;
+    const dx = x - kxs;
+    if (onGround && Math.abs(dx) < 9) lean += Math.sign(dx || 1) * (9 - Math.abs(dx)) * 0.55;
+    g.fillStyle = shade > 0.75 ? '#4d7434' : shade > 0.4 ? '#34582c' : '#223e28';
+    for (let r = 0; r < h; r++) { const f = (r + 1) / h; g.fillRect(snap(x + lean * f * f), FLOOR - 1 - r, 1 / S + 0.34, 1); }
+  }
+}
+function mossLights() {
+  g.save(); g.globalCompositeOperation = 'lighter';
+  MOSSLIGHT.forEach(([x0, y], i) => {
+    const x = mod(x0 - camX, 717) - 20;
+    if (x < -6 || x > W + 6) return;
+    const a = 0.35 + 0.3 * Math.sin(t / 50 + i * 2.4);
+    light(x, y, 4, '200,240,130', (a * 0.3).toFixed(3));
+    g.fillStyle = `rgba(220,255,160,${a.toFixed(2)})`; g.fillRect(snap(x), y, 1, 1);
+  });
+  g.restore();
+}
+const WALK = ['walk1', 'walk2', 'walk4', 'walk1', 'walk3', 'walk2', 'walk1', 'walk4', 'walk2', 'walk5', 'walk1', 'walk3'];
+function walkway() {
+  const off = camX * SPEED.ground, k0 = Math.floor(off / 128);
+  for (let x = -mod(off, 128), k = k0; x < W; x += 128, k++) g.drawImage(sets[art][WALK[mod(k, WALK.length)]], snap(x), FLOOR);
+}
+function ground(set) {
+  walkway();
+  pools();
+  drawRow('ground');
+  grass();
+}
+// the bottom of the screen frame: black grass and reeds right in front of the camera, swaying
+const FGRASS = [];
+for (let c = 0; c < 14; c++) {
+  const cx = hash(c * 2.9 + 5) * 1600, n = 6 + Math.floor(hash(c * 4.4) * 10), tall = 10 + hash(c * 1.3) * 26;
+  for (let i = 0; i < n; i++) FGRASS.push([cx + (hash(c * 13 + i) - 0.5) * 26, tall * (0.4 + hash(c * 3 + i * 7) * 0.6), (hash(i * 5 + c) - 0.5) * 6]);
+}
+function fgGrass() {
+  g.fillStyle = '#020709';
+  for (const [x0, h, bend] of FGRASS) {
+    const x = mod(x0 - camX * SPEED.grassfg, 1600) - 40;
+    if (x < -20 || x > W + 20) continue;
+    const lean = bend + (fx ? (Math.sin(t / 45 + x0) * 1.2 + wind * 1.5) : 0);
+    for (let r = 0; r < h; r++) { const f = r / h, wdt = 2.2 * (1 - f) + 0.4; g.fillRect(snap(x + lean * f * f - wdt / 2), H - r, wdt, 1); }
+  }
+}
+
+// ---------------------------------------------------------------- Kael
+// the cyan block: Kael's stand-in (the test sprite is parked until it is polished)
+function drawKael() {
+  const bob = onGround && Math.abs(vel) > 0.05 ? Math.round(Math.abs(Math.sin(t / 5))) : 0;
+  const x = snap(kx - camX + W / 2 - 8), y = Math.round(FLOOR - 1 - 32 - ky - bob);
+  if (fx) { g.save(); g.globalCompositeOperation = 'lighter'; light(x + 8, y + 16, 34, '110,160,150', 0.2); g.restore(); }
+  g.fillStyle = '#22c3d6'; g.fillRect(x, y, 16, 32);
+  g.fillStyle = '#7ff3ff'; g.fillRect(x, y, 4, 32);   // rim light on the lit (left) side
+}
+
+// bloom: the bright things spill a soft glow over their surroundings
+const bcv = document.createElement('canvas'); bcv.width = W * S; bcv.height = H * S;
+const bg2 = bcv.getContext('2d');
+function bloom() {
+  bg2.clearRect(0, 0, bcv.width, bcv.height);
+  bg2.filter = 'brightness(0.7) contrast(3) blur(6px)';   // keep only the bright parts, then spread them
+  bg2.drawImage(cv, 0, 0);
+  g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.14;
+  g.drawImage(bcv, 0, 0); g.restore();
+}
+function vignette() {
+  const v = g.createRadialGradient(W / 2, H * 0.58, H * 0.3, W / 2, H * 0.58, W * 0.7);
+  v.addColorStop(0, 'rgba(2,8,10,0)'); v.addColorStop(1, 'rgba(2,8,10,0.62)');
+  g.fillStyle = v; g.fillRect(0, 0, W, H);
+}
+
+// ---------------------------------------------------------------- the loop
+function step() {
+  const dir = auto ? 1 : (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  if (dir) { vel += dir * ACC; facing = dir; } else vel -= Math.sign(vel) * Math.min(Math.abs(vel), FRICTION);
+  vel = Math.max(-MAXV, Math.min(MAXV, vel));
+  kx += vel;
+  runPhase += Math.abs(vel) * 0.16;
+  if (crouch > 0 && --crouch === 0) { vy = JUMP_V; onGround = false; }
+  if (land > 0) land--;
+  if (!onGround) {
+    ky += vy; vy -= GRAV;
+    if (ky <= 0) { ky = 0; vy = 0; onGround = true; land = 4; }
+  }
+  if (Math.abs(vel) > 0.3) look += (facing * LOOK_AHEAD - look) * LOOK_EASE;
+  camX += (kx + look - camX) * CAM_EASE;
+  updateWind();
+}
+
+function frame() {
+  t++;
+  step();
+  if (ready) {
+    const set = sets[art];
+    background();
+    tileStripV('farcave', 'far', SURFACE - 34, { mirror: 1, tint: ['12,34,32', 0.55] });   // the far cave, twice: very far and dim...
+    bokeh();
+    fireflies(FLIES[0]);
+    mist(70, 170, '30,100,80', 0.09);
+    tileStripV('farcave', 'distant', SURFACE + 2 - 96, { mirror: 1 });   // ...and nearer, with its old water wheel
+    tileStripV('ceiling', 'shafts', CEIL_Y - 4, { mirror: 1, tint: ['9,28,25', 0.8] });   // a farther ceiling: the cave goes back
+    mist(90, SURFACE + 6, '30,100,80', 0.11);
+    beams();
+    mistColumns();
+    drawRow('shore');
+    mist(SURFACE - 40, SURFACE + 4, '30,100,80', 0.09);
+    drawRow('hangback');
+    drawRow('backplants');
+    waterfalls(set);
+    lake(set);
+    splashes(set);
+    drawSparks();
+    foamAndMist();
+    spores();
+    beamMotes();
+    drawRow('mid');
+    flushGlows();
+    drawRow('rises');
+    clusters();
+    moths();
+    fireflies(FLIES[1]);
+    drawRow('ceil');
+    drawRow('hang');
+    flushGlows();
+    updateDrips();
+    ground(set);
+    flushGlows();
+    mossLights();
+    drawKael();
+    drawRow('canopy');
+    drawRow('near');
+    fireflies(FLIES[2]);
+    bloom();
+    vignette();
+  }
+  document.getElementById('info').textContent =
+    (fx ? 'Moving: swaying plants and wind, fireflies gathered around the glowing plants and lamps, falling water and splash frames, '
+        + 'drips, specks in the light beams, moths at the lamp. '
+        : 'Movement off: the still picture. The light stays, because it is part of the picture. ') +
+    'Light: warm lamps (the one warm colour) pooling on the path, glowing plants, light beams, the glowing lake. '
+    + 'Depth by value: near-black front, dark rich green middle, dim far works and a farther ceiling; strips tile as mirror images. ' +
+    (art === '16bit' ? 'Art: the dark grade baked in, 16-bit (one shared palette for the cave, the hero has its own).'
+                     : 'Art: the original colours as the AI painted them, shrunk only (no dark grade).');
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------- controls
+function setZoom(z) { zoom = z; cv.style.width = W * z + 'px'; cv.style.height = H * z + 'px';
+  document.getElementById('zoom').textContent = 'Zoom ×' + z; }
+setZoom(3);
+const K = { left: ['ArrowLeft', 'a', 'A'], right: ['ArrowRight', 'd', 'D'], jump: [' ', 'ArrowUp', 'w', 'W'] };
+addEventListener('keydown', e => {
+  if (K.left.includes(e.key)) keys.left = true;
+  if (K.right.includes(e.key)) keys.right = true;
+  if (K.jump.includes(e.key)) { e.preventDefault(); if (onGround && crouch === 0) crouch = 4; }
+});
+addEventListener('keyup', e => {
+  if (K.left.includes(e.key)) keys.left = false;
+  if (K.right.includes(e.key)) keys.right = false;
+});
+const btn = id => document.getElementById(id);
+btn('auto').onclick = () => { auto = !auto; btn('auto').classList.toggle('on', auto); };
+btn('fx').onclick = () => { fx = !fx; btn('fx').textContent = fx ? 'Movement on' : 'Movement off (still picture, light stays)'; btn('fx').classList.toggle('on', fx); };
+btn('art').onclick = () => { art = art === '16bit' ? 'raw' : '16bit';
+  btn('art').textContent = art === '16bit' ? 'Dark grade (16-bit)' : 'Original colours (no grade)'; btn('art').classList.toggle('on', art === '16bit'); };
+const LEVELS = [['darker', 0.8], ['normal', 1], ['brighter', 1.25]];
+btn('lvl').onclick = () => { level = (level + 1) % 3; cv.style.filter = `brightness(${LEVELS[level][1]})`;
+  btn('lvl').textContent = 'Brightness: ' + LEVELS[level][0]; };
+btn('zoom').onclick = () => setZoom(zoom === 2 ? 3 : zoom === 3 ? 4 : 2);
+frame();
+</script>
+</body>
+</html>
